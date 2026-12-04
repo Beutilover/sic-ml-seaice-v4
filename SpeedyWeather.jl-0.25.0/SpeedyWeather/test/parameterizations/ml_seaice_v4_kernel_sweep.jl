@@ -61,6 +61,24 @@ else
 
     same(a, b; atol) = EXACT ? isequal(a, b) : all(isapprox.(a, b; atol = atol, nans = true))
 
+    # [2026-12-04] A RELATIVE bound for the fields whose MAGNITUDE is set by the tropics. The
+    # component's domain is now the whole ocean rather than two polar caps, so `sst` and
+    # `tos_prev_mean` carry values near 300 K and not only near 271 K, and the accumulators carry
+    # tropical insolation rather than polar -- an absolute 1e-2 bound written for the polar case is
+    # some 320 Float32 eps at 300 K and far less than that on a radiation sum of order 1e5.
+    # Under --check-bounds=yes the two paths are not bit-identical by construction (the note above),
+    # the round-off they differ by is spread globally by the spectral transform within days, and the
+    # slab ocean integrates it, so the largest ABSOLUTE disagreement necessarily lands wherever the
+    # field is largest. Measured worst case over the whole ocean at one update: 0.0114 K at
+    # 299.73 K, i.e. 3.8e-5 relative, at 9.3N with sic = 0. In an ordinary build the two paths stay
+    # BIT-IDENTICAL over that same whole-ocean domain (max|dsst| = 0 measured) -- that is what
+    # certifies the kernel, and EXACT still demands it, so loosening only the inexact branch gives
+    # up nothing that was being tested. The 1e-6 absolute floor is there for the points where both
+    # paths hold an exact zero (an accumulator in polar night), which a pure rtol would reject if
+    # one of them were a single ulp off it.
+    same_rel(a, b; rtol) =
+        EXACT ? isequal(a, b) : all(isapprox.(a, b; rtol = rtol, atol = 1.0e-6, nans = true))
+
     @testset "MLSeaIceV4 kernel_sweep matches the serial sweep" begin
         both = (flat_forward = true, cross_from_snapshot = true)
         results = map((false, true)) do kernel
@@ -81,17 +99,20 @@ else
         @test any(>(0.15f0), serial.sic)
 
         @test same(serial.sic, kernel.sic; atol = 1.0e-5)
-        @test same(serial.sst, kernel.sst; atol = 1.0e-2)
+        @test same_rel(serial.sst, kernel.sst; rtol = 1.0e-4)
 
         # the carried state, which the kernel path holds on the device and copies back. The run
         # script checkpoints these HOST arrays and restores them on restart, so a stale copy would
         # silently reset the sea-ice history -- a wrong answer with no error.
         @test serial.initialized == kernel.initialized
-        for (name, atol) in ((:hist1, 1.0e-5), (:hist2, 1.0e-5), (:hist3, 1.0e-5), (:tos, 1.0e-2))
+        for name in (:hist1, :hist2, :hist3)        # concentrations: an absolute bound is right
             a = getfield(serial, name); b = getfield(kernel, name)
             @test isequal(isfinite.(a), isfinite.(b))   # the same points are live on both paths
-            @test same(a, b; atol = atol)
+            @test same(a, b; atol = 1.0e-5)
         end
+        # tos_prev_mean is a temperature, and now a tropical one too: relative, as for sst
+        @test isequal(isfinite.(serial.tos), isfinite.(kernel.tos))
+        @test same_rel(serial.tos, kernel.tos; rtol = 1.0e-4)
     end
 
     # [2026-11-27] The per-timestep accumulation had no test of its own VALUES anywhere. The GPU
@@ -134,9 +155,9 @@ else
         for k in keys(serial.acc)
             a = serial.acc[k]; b = kernel.acc[k]
             @test isequal(isfinite.(a), isfinite.(b))
-            @test same(a, b; atol = 1.0e-2)
+            @test same_rel(a, b; rtol = 1.0e-4)
         end
         # the accumulation also WRITES one field: the tos floor is applied in the same loop
-        @test same(serial.sst, kernel.sst; atol = 1.0e-2)
+        @test same_rel(serial.sst, kernel.sst; rtol = 1.0e-4)
     end
 end

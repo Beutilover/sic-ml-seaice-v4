@@ -21,8 +21,8 @@ using SpeedyWeather, Test
 
 @testset "MLSeaIceV4 latitude domain" begin
     @testset "the shipped default is the whole ocean" begin
-        sg = SpectralGrid(truncation=31, nlayers=8)
-        sea_ice = MLSeaIceV4(sg)
+        spectral_grid = SpectralGrid(truncation=31, nlayers=8)
+        sea_ice = MLSeaIceV4(spectral_grid)
         @test sea_ice.lat_limit == 0.0
         @test sea_ice.lat_limit_south == 0.0
         @test sea_ice.enable_south
@@ -30,24 +30,24 @@ using SpeedyWeather, Test
 
     # FullClenshawGrid is chosen deliberately: nlat is odd, so one ring sits at exactly latitude 0.
     # SpectralGrid(::AbstractGrid) derives the truncation from the grid, so the grid is positional.
-    sg = SpectralGrid(FullClenshawGrid(24); nlayers=8)
+    spectral_grid = SpectralGrid(FullClenshawGrid(24); nlayers=8)
     # get_londlatds, NOT get_latd: the masks are per POINT, while get_latd is one value per RING.
-    _, latd = RingGrids.get_londlatds(sg.grid)
+    _, latd = RingGrids.get_londlatds(spectral_grid.grid)
     @test any(iszero, latd)     # otherwise this file is testing nothing it claims to
 
     "Build and initialize a model, return (is_arctic, is_antarctic, ocean)."
-    function ml_v4_domains(sg; kwargs...)
+    function ml_v4_domains(spectral_grid; kwargs...)
         # initial_sic_path="": the shipped initial_sic.bin is a T63 global file and its length check
         # would reject this grid. The domain masks are built before and independently of it.
-        sea_ice = MLSeaIceV4(sg; initial_sic_path="", initial_sic_path_south="", kwargs...)
-        model = PrimitiveWetModel(sg; sea_ice)
+        sea_ice = MLSeaIceV4(spectral_grid; initial_sic_path="", initial_sic_path_south="", kwargs...)
+        model = PrimitiveWetModel(spectral_grid; sea_ice)
         simulation = initialize!(model)
         lf = Array(model.land_sea_mask.land_fraction.data)
         return sea_ice.is_arctic, sea_ice.is_antarctic, lf .< 1
     end
 
     @testset "default: every ocean point belongs to exactly one hemisphere" begin
-        north, south, ocean = ml_v4_domains(sg)
+        north, south, ocean = ml_v4_domains(spectral_grid)
         @test !any(north .& south)              # disjoint
         @test all(ocean .== (north .| south))   # and covering: no ocean point is left to the host
         @test all(latd[i] >= 0 for i in eachindex(north) if north[i])
@@ -60,7 +60,7 @@ using SpeedyWeather, Test
     end
 
     @testset "a positive limit still confines the closure to the caps" begin
-        north, south, ocean = ml_v4_domains(sg; lat_limit=60.0, lat_limit_south=55.0)
+        north, south, ocean = ml_v4_domains(spectral_grid; lat_limit=60.0, lat_limit_south=55.0)
         @test !any(north .& south)
         @test any(north) && any(south)
         @test all(latd[i] >= 60 for i in eachindex(north) if north[i])
