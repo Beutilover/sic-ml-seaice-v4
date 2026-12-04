@@ -77,7 +77,12 @@
 
     @testset "the real exported packages load with the right flag" begin
         root = joinpath(@__DIR__, "..", "..", "src", "parameterizations")
-        for (pkg, want_tos) in (("ml_seaice_weights_v4_lapmtas_north_high", true),
+        # The shipped package comes first; the other two are guarded so a tree that still carries
+        # them keeps checking them. Each entry is skipped when its directory is absent, so this
+        # testset passes vacuously on a tree with no exported weights -- which is why the shipped
+        # package has to be named here at all.
+        for (pkg, want_tos) in (("ml_seaice_weights_v4_s64wtgh_north_high", false),
+                                ("ml_seaice_weights_v4_lapmtas_north_high", true),
                                 ("ml_seaice_weights_v4_lapmtasnotos_north_high", false))
             dir = joinpath(root, pkg)
             isdir(dir) || continue

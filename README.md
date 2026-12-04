@@ -14,10 +14,10 @@ This repository implements a sea-ice concentration (SIC) parameterisation in PyT
 
 | Held-out year | Arctic correlation | Antarctic correlation | Mean SIC bias (Arctic / Antarctic) |
 |---|---:|---:|---:|
-| 1992 | 0.964 | 0.957 | +0.013 / +0.024 |
-| 1993 | 0.963 | 0.953 | +0.010 / +0.016 |
-| 2010 | 0.953 | 0.944 | +0.029 / +0.010 |
-| 2017 | 0.961 | 0.952 | +0.020 / +0.017 |
+| 1992 | 0.965 | 0.958 | +0.012 / +0.023 |
+| 1993 | 0.965 | 0.955 | +0.009 / +0.016 |
+| 2010 | 0.953 | 0.946 | +0.031 / +0.008 |
+| 2017 | 0.962 | 0.954 | +0.024 / +0.015 |
 
 *Area-weighted hemispheric mean SIC bias. Training: 1980–1988; validation: 1989–1990; these four evaluation years are held out. Values come from the saved executed notebook (§13).*
 
@@ -152,7 +152,7 @@ Everything from §13 on displays inline and is written to `report_figures/`.
 **On a fresh clone, §2 marks six rows `--` and ends with `CONSISTENT so far`.** The caches
 come from §3 and the exported packages from §9, so on a fresh clone they are not written
 yet; that is the normal state and it is not a mismatch. What must be `ok` on a fresh clone
-is the eleven gate and column rows that §2 compares against `ml_seaice_v4.jl`. A `BAD` row
+is the twelve gate and column rows that §2 compares against `ml_seaice_v4.jl`. A `BAD` row
 means a real disagreement.
 
 Run All on a fresh clone finishes with no errors: each stage that is switched off, and each
@@ -164,28 +164,28 @@ during distillation and matches the teacher under masking, which makes it far mo
 a missing `tas` or `tdps` input (hide-tas 2.6850 -> 0.8761, hide-tdps 1.6925 -> 0.2764) at a
 cost of 0.0106 single-step pooled correlation and 0.0045 on the southern test set. The `False` option refers to a different, previously tested weight family.
 
-**This changes the exported directory names, so the Julia side has to be told.** A different
-mid band is a different package, so with `MASK_DISTILL = True` §9 writes
+**This leaves the exported directory names alone, so the Julia side needs no argument.** A different
+mid band is the same package under this naming, so with `MASK_DISTILL = True` §9 writes
 
 ```
-ml_seaice_weights_v4_lapmtasmd_unified_low
-ml_seaice_weights_v4_lapmtasmd_unified_mid
-ml_seaice_weights_v4_lapmtasmd_north_high
+ml_seaice_weights_v4_s64wtgh_unified_low
+ml_seaice_weights_v4_s64wtgh_unified_mid
+ml_seaice_weights_v4_s64wtgh_north_high
 ```
 
-while `ml_seaice_v4.jl`'s own defaults are the `..._lapmtas_...` directories of the adopted
-model, which this repository does not ship weights for. Construct the component with the
-three directories spelled out:
+and `ml_seaice_v4.jl`'s own defaults are those same three directories, which this repository
+ships no weights for until §9 writes them. Construct the component with the
+three directories spelled out only if you renamed them:
 
 ```julia
 MLSeaIceV4(spectral_grid;
-           weights_dir_lowsic  = joinpath(dir, "ml_seaice_weights_v4_lapmtasmd_unified_low"),
-           weights_dir_mid     = joinpath(dir, "ml_seaice_weights_v4_lapmtasmd_unified_mid"),
-           weights_dir_highsic = joinpath(dir, "ml_seaice_weights_v4_lapmtasmd_north_high"))
+           weights_dir_lowsic  = joinpath(dir, "ml_seaice_weights_v4_s64wtgh_unified_low"),
+           weights_dir_mid     = joinpath(dir, "ml_seaice_weights_v4_s64wtgh_unified_mid"),
+           weights_dir_highsic = joinpath(dir, "ml_seaice_weights_v4_s64wtgh_north_high"))
 ```
 
-§2 prints exactly these three lines, marked `--`, for the same reason: the name is
-deliberately not one of the file's defaults. With `MASK_DISTILL = False` the names match the
+§2 prints exactly these three lines, marked `ok`, for the same reason: the name is
+deliberately one of the file's defaults. With `MASK_DISTILL = False` the names still match the
 defaults and nothing has to be passed.
 
 
@@ -229,12 +229,12 @@ is needed, but the angular baseline has to be fixed rather than grid-relative.
 
 ### Running it in SpeedyWeather
 
-The component consists of two source files. To use it you need a SpeedyWeather source
-checkout whose API it matches (it was written against 0.21.1-dev), with the two files in
+The component consists of three source files. To use it you need a SpeedyWeather source
+checkout whose API it matches (it was written against 0.25.0), with the three files in
 `SpeedyWeather/src/parameterizations/` and one line added to `SpeedyWeather/src/SpeedyWeather.jl`:
 
 ```julia
-include("parameterizations/ml_seaice_v4.jl")     # it includes ml_seaice_model_v4.jl itself
+include("parameterizations/ml_seaice_v4.jl")     # it includes the other two itself
 ```
 
 `export MLSeaIceV4` is inside the component, so nothing else has to be registered.
@@ -255,9 +255,9 @@ With the file and the exported weights:
 ```julia
 spectral_grid = SpectralGrid(trunc=63, nlayers=8, Grid=FullGaussianGrid)
 sea_ice = MLSeaIceV4(spectral_grid;
-    weights_dir_lowsic  = joinpath(dir, "ml_seaice_weights_v4_lapmtasmd_unified_low"),
-    weights_dir_mid     = joinpath(dir, "ml_seaice_weights_v4_lapmtasmd_unified_mid"),
-    weights_dir_highsic = joinpath(dir, "ml_seaice_weights_v4_lapmtasmd_north_high"),
+    weights_dir_lowsic  = joinpath(dir, "ml_seaice_weights_v4_s64wtgh_unified_low"),
+    weights_dir_mid     = joinpath(dir, "ml_seaice_weights_v4_s64wtgh_unified_mid"),
+    weights_dir_highsic = joinpath(dir, "ml_seaice_weights_v4_s64wtgh_north_high"),
     initial_sic_path       = joinpath(dir, "initial_sic_t63_19890101.bin"),
     initial_sic_path_south = joinpath(dir, "initial_sic_t63_19890101.bin"))
 model = PrimitiveWetModel(spectral_grid; sea_ice=sea_ice)

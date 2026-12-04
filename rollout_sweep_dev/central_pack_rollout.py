@@ -98,17 +98,55 @@ SETS = {
                           "_hw2curvtanh100statemonog0.3_lap",
                           dict(gate_low_center=0.20, gate_width=0.035,
                                gate_high_center=0.65, gate_width_high=0.05)),
-    # the SHIPPED package. The mid band is distilled, under the coherent-warming penalty, from a
-    # teacher that carries the same penalty, and matches that teacher under masking over its own
-    # ("tas","tdps","rld"). The high band carries the INDICATOR form of the ocean-temperature
-    # column, so its in_dim is one wider than every set above. The gate is this set's own, re-swept
-    # on the TRAIN years alone.
+    # the SHIPPED package. Its mid band is distilled from a teacher that carries the same
+    # coherent-warming penalty the student does -- the penalty does not pass through distillation by
+    # itself, so a student matched to an unpenalised teacher satisfies the inequality while the
+    # operator it was matched to does not. Measured on the band's own validation rows, mean
+    # relu(D)^2 per kelvin of coherent warming is 1.204e-05 for an unpenalised teacher against
+    # 2.443e-07 for this one, and its student improves with it, 3.588e-07 to 2.757e-07. The input
+    # statistics are accumulated in float64, and the high band drops the ocean temperature; low and
+    # high are the previous set's own checkpoints, so only the mid band moved. The gate is this
+    # set's own, re-swept on the TRAIN years, and it came out at the previous set's values.
+    # [2026-11-28] "s64wtgh" is the SHIPPED set: s64wt with the two things the _s64 branch dropped.
+    # `_s64` was applied to the 2026-11-19 recipe rather than to the 2026-11-22 one, so the low
+    # band's TRAINED GATE HEAD (11-21) and the mid student's coherent-warming penalty (11-22) were
+    # both lost from that line and from everything built on it. Here the low band is the gate-head
+    # checkpoint and the mid student carries `warm100` as well as its teacher's `wt100`, which is
+    # the point of that fix: the two sides agree. The high band is s64wt's own, unchanged.
+    # The gate was swept for THIS set and NOT inherited: north (0.14, 0.055, 0.93, 0.03) at TRAIN
+    # CORR 0.97681, south (0.16, 0.115) at 0.95025. The southern pair moves a long way from s64wt's
+    # (0.01, 0.005) because this low band carries its own gate unit.
+    "s64wtgh": ("_hw2curvtanh100zeroprop_lap_gatehead",
+                "_hw2curvtanh100selfdist1_dist64_l1_wt100_mtas100_md_warm100_s64_lap",
+                "_hw2curvtanh100statemonog0.3_notos_lap",
+                dict(gate_low_center=0.14, gate_width=0.055,
+                     gate_high_center=0.93, gate_width_high=0.03)),
+    "s64wt": ("_hw2curvtanh100zeroprop_lap",
+              "_hw2curvtanh100selfdist1_dist64_l1_wt100_mtas100_md_s64_lap",
+              "_hw2curvtanh100statemonog0.3_notos_lap",
+              dict(gate_low_center=0.19, gate_width=0.05,
+                   gate_high_center=0.94, gate_width_high=0.035)),
+    # the set s64wt replaced, two sets back now. Its mid band is the distilled student retrained with the input statistics
+    # accumulated in float64: a float32 reduction cancels on the near-constant under-ice ocean
+    # temperature column, which left that column's standard deviation 1.2744x too large and its mean
+    # 0.339 K high, displacing the column by 0.79 sigma. The high band DROPS the ocean temperature
+    # rather than carrying either of its forms, so its in_dim is one NARROWER than the sets above and
+    # it needs no tos_column.txt. The gate is this set's own, re-swept on the TRAIN years alone, and
+    # its optimum was interior in every parameter.
+    "s64notos": ("_hw2curvtanh100zeroprop_lap",
+                 "_hw2curvtanh100selfdist1_dist64_l1_mtas100_md_s64_lap",
+                 "_hw2curvtanh100statemonog0.3_notos_lap",
+                 dict(gate_low_center=0.19, gate_width=0.05,
+                      gate_high_center=0.94, gate_width_high=0.035)),
+    # the package s64notos replaced: the mid band distilled, under the coherent-warming penalty, from
+    # a teacher that carries the same penalty, and the high band on the INDICATOR form of the
+    # ocean-temperature column. Kept so a result recorded against it can be reproduced.
     "wttos": ("_hw2curvtanh100zeroprop_lap",
               "_hw2curvtanh100selfdist1_dist64_l1_wt100_mtas100_md_lap",
               "_hw2curvtanh100statemonog0.3_tosindicator3_lap",
               dict(gate_low_center=0.21, gate_width=0.02,
                    gate_high_center=0.65, gate_width_high=0.05)),
-    # the package wttos replaced, kept so a result recorded against it can be reproduced
+    # the package wttos replaced, kept for the same reason
     "hw2curvtanh100lapmtas": ("_hw2curvtanh100zeroprop_lap",
                               "_hw2curvtanh100selfdist1_dist64_l1_mtas100_md_lap",
                               "_hw2curvtanh100statemonog0.3_lap",
@@ -296,7 +334,11 @@ _HIGH = {"_nosmooth": "cache_rld_ablation_nosmooth",
 # (cache_curv_lap for low+mid, cache_high_wide_curv_lap for high), so a trailing _lap routes there by
 # rule instead of needing one literal entry per band suffix.
 def LOWMID_CACHE_FOR(suffix):
-    base = suffix.split("_mg")[0].split("_var")[0].split("_gr")[0].split("_vb")[0]
+    # The ARCHITECTURE and loss markers appended after the cache marker are stripped first: the
+    # cache a band was trained on is decided by the cache marker alone, and a band named
+    # *_lap_gatehead or *_warm100_s64_lap must route to the same cache as the rest of its package.
+    base = (suffix.split("_mg")[0].split("_var")[0].split("_gr")[0].split("_vb")[0]
+            .split("_gatehead")[0].replace("_warm100", ""))
     if base.endswith("_lap"):
         return "cache_curv_lap"
     if base not in _LOWMID:
@@ -305,7 +347,11 @@ def LOWMID_CACHE_FOR(suffix):
 
 
 def HIGH_CACHE_FOR(suffix):
-    base = suffix.split("_mg")[0].split("_var")[0].split("_gr")[0].split("_vb")[0]
+    # The ARCHITECTURE and loss markers appended after the cache marker are stripped first: the
+    # cache a band was trained on is decided by the cache marker alone, and a band named
+    # *_lap_gatehead or *_warm100_s64_lap must route to the same cache as the rest of its package.
+    base = (suffix.split("_mg")[0].split("_var")[0].split("_gr")[0].split("_vb")[0]
+            .split("_gatehead")[0].replace("_warm100", ""))
     if base.endswith("_lap"):
         return "cache_high_wide_curv_lap"
     if base not in _HIGH:
@@ -367,7 +413,12 @@ def cross_for(*suffixes):
     input, so using the wrong one silently evaluates the model off its training distribution -- the
     same class of error as the 2026-10-13 smoothing bug. Deciding it from the suffixes rather than
     from a per-script flag means no caller can get it wrong by omission."""
-    lap = [bool(x) and x.endswith("_lap") for x in suffixes if x is not None]
+    # The curvature column is decided by the CACHE the band was trained on, so an ARCHITECTURE
+    # marker appended after it must be stripped before the test -- otherwise a band named
+    # *_lap_gatehead reads as a different column from the rest of its own package and trips the
+    # mixed-column assertion below. Stripping here keeps that assertion doing its real job.
+    _col = lambda x: x.split("_gatehead")[0].replace("_warm100", "")
+    lap = [bool(x) and _col(x).endswith("_lap") for x in suffixes if x is not None]
     if any(lap):
         assert all(lap), f"mixed curvature columns in one package: {suffixes}"
         R.CROSS_NEEDS_LAT = True
@@ -383,14 +434,17 @@ SOUTH_ONLY_HIGH = {"_hw2curvtanh100southtaper", "_hw2curvtanh100southflat"}
 
 def load(lowmid_suffix, high_suffix, mid_suffix=None):
     """The high band's cache follows its checkpoint: any *highwide* high band was trained on the
-    widened [0.65,1] cache and must be normalised with that cache's statistics.
-
-    high_temp sharpens the HIGH band's branch softmax at inference only, with no retraining and no
-    change to any weight. It defaults to None, which leaves every existing caller byte-identical."""
+    widened [0.65,1] cache and must be normalised with that cache's statistics."""
     models, norms = {}, {}
     for b, (cls, pooled, fs, ck) in BANDS.items():
         suffix = (high_suffix if b == "high"
                   else (mid_suffix if (b == "mid" and mid_suffix) else lowmid_suffix))
+        # A high band trained WITHOUT the ocean-temperature column is one input narrower than this
+        # table's feature set, and the mismatch surfaces as a state_dict shape error rather than
+        # anything legible. The band says so in its checkpoint name, exactly as a tosindicator band
+        # declares its own form.
+        if b == "high" and "_notos" in suffix:
+            fs = fs.replace("+sst", "")
         cache = ROOT / LOWMID_CACHE_FOR(suffix)
         if pooled:
             tr, _, _, _ = L.make_pooled_loaders(str(cache / f"north_train_{b}band_rld_tdps_gradbasis.npz"),
@@ -432,11 +486,22 @@ def load(lowmid_suffix, high_suffix, mid_suffix=None):
             _nrm_tos = dict(tos_form="indicator", tos_centre=271.46, tos_scale=_s, tos_tol=1e-3)
         kw = dict(in_dim=tr.X.shape[1] + (1 if _tosind else 0), hidden=_w, depth=4,
                   tau_floor=L.TAU_FLOOR, dt=L.DT, history_h=tr.history_h, mom_hidden=16)
-        m = (cls(**kw) if cls is L.ChangeGateClassifier else cls(dropout=0.0, **kw)).to(L.DEVICE)
         ckpt_dir = R.CKPT_DIR / (ck + suffix)
         if not (ckpt_dir / "best.pt").exists():
             raise FileNotFoundError(str(ckpt_dir / "best.pt"))
-        m.load_state_dict(torch.load(ckpt_dir / "best.pt", map_location=L.DEVICE, weights_only=False)["model_state"])
+        _state = torch.load(ckpt_dir / "best.pt", map_location=L.DEVICE, weights_only=False)["model_state"]
+        # A low band with a learned gate unit is read off the CHECKPOINT rather than named in the
+        # suffix, so nothing has to be passed through from the caller. The gate then lives inside
+        # the band's own forward, which means the external threshold must be OFF for such a band:
+        # pass low_deadband=0 to the rollout, or the gate is applied twice. Constructing the model
+        # without this would make load_state_dict reject the gate_head.* keys, which is the loud
+        # failure; silently dropping the gate would be the quiet one.
+        if cls is L.ChangeGateClassifier and "gate_head.weight" in _state:
+            kw["gate_head"] = True
+            print(f"[{b}] checkpoint carries a gate unit: gate_head=True, "
+                  f"the external change gate must be disabled")
+        m = (cls(**kw) if cls is L.ChangeGateClassifier else cls(dropout=0.0, **kw)).to(L.DEVICE)
+        m.load_state_dict(_state)
         m.eval()
         # An inference-time branch-sharpening diagnostic lived here (a temperature on the
         # increase/decrease logit). It is not shipped: it changed no weights and was only

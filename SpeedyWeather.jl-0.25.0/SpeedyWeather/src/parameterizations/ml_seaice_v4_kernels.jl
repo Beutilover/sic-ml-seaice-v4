@@ -37,13 +37,18 @@ the module-level `TOS_CEIL_*` arrays. `row` is 1 for the north, 2 for the south,
 end
 
 """$(TYPEDSIGNATURES)
-Platt scaling of the low band's change probability followed by the threshold test, matching
-`change_gate_open` in the serial sweep exactly, including the clamp away from the endpoints (the
-logit of an exactly saturated softmax is not finite)."""
-@inline function change_gate_open_dev(p::Float32, a::Float32, b::Float32, thresh::Float32)
-    pc = clamp(p, 1.0f-6, 1.0f0 - 1.0f-6)
-    z = log(pc / (1.0f0 - pc))
-    return 1.0f0 / (1.0f0 + exp(-(a * z + b))) >= thresh
+The low band's change-gate test, matching `change_gate_open` in the serial sweep. Thresholding the
+Platt-scaled probability is the same test as thresholding the raw probability against
+`sigmoid((logit(thresh) - b) / a)`, so that single number is what the device compares; see the note
+at `change_gate_open`. The threshold is derived once on the host and passed in."""
+@inline change_gate_open_dev(p::Float32, p_thresh::Float32) = p >= p_thresh
+
+"""$(TYPEDSIGNATURES)
+The one threshold the change gate reduces to, from the Platt constants and the probability
+threshold. Host side: it is evaluated once per sweep, not per point."""
+@inline function changegate_p_threshold(a::Float32, b::Float32, thresh::Float32)
+    zt = log(thresh / (1.0f0 - thresh))
+    return 1.0f0 / (1.0f0 + exp(-((zt - b) / a)))
 end
 
 # --- 1. per-point preparation --------------------------------------------------------------------
@@ -58,7 +63,7 @@ end
         @Const(sic), @Const(sst), @Const(land_fraction), @Const(is_arctic), @Const(is_antarctic),
         @Const(mean_rsds), @Const(mean_lw), @Const(mean_wind), @Const(mean_tas),
         @Const(mean_tdps), @Const(mean_tos), @Const(tos_ceil_edges), @Const(tos_ceil_tbl),
-        tos_ceil_on::Bool,
+        tos_ceil_on::Bool, tos_ceil_cut::Float32,
     )
     ij = @index(Global, Linear)
 
@@ -100,7 +105,9 @@ end
 
         tos_in = Float32(tos_prev[ij])
         if tos_ceil_on
-            tos_in = min(tos_in, tos_ceiling_dev(sic_now, tos_ceil_edges, tos_ceil_tbl, h))
+            ceil = tos_ceiling_dev(sic_now, tos_ceil_edges, tos_ceil_tbl, h)
+            ex = tos_in - ceil
+            ex > 0f0 && (tos_in = ex <= tos_ceil_cut ? ceil : tos_in - tos_ceil_cut)
         end
         forcing[6, ij] = tos_in
         forcing[7, ij] = tos_this_cycle    # carried to the blend kernel, which rolls tos_prev
@@ -238,7 +245,7 @@ end
         hist1, hist2, hist3, tos_prev, @Const(forcing),
         gate_c::Float32, gate_w::Float32, lgate_c::Float32, lgate_w::Float32,
         lgate_c_s::Float32, lgate_w_s::Float32,
-        cg_on::Bool, cg_thresh::Float32, cg_a::Float32, cg_b::Float32,
+        cg_on::Bool, cg_p_thresh::Float32,
         temp_freeze, melt_rate, freeze_rate, dt_seconds,
     )
     ij = @index(Global, Linear)
@@ -251,7 +258,7 @@ end
         gate_mid = 1.0f0 - gate_low - gate_high
         # same summation order as the serial sweep: low, mid, high
         tendency = gate_low * tend[3, ij] + gate_mid * tend[1, ij] + gate_high * tend[2, ij]
-        if cg_on && gate_low > 0.5f0 && !change_gate_open_dev(pchange[ij], cg_a, cg_b, cg_thresh)
+        if cg_on && gate_low > 0.5f0 && !change_gate_open_dev(pchange[ij], cg_p_thresh)
             tendency = 0.0f0
         end
         hist3[ij] = hist2[ij]; hist2[ij] = hist1[ij]; hist1[ij] = sic_now
@@ -263,7 +270,7 @@ end
         gate_low = 1.0f0 / (1.0f0 + exp(-(lgate_c_s - sic_now) / lgate_w_s))
         gate_mid = 1.0f0 - gate_low
         tendency = gate_low * tend[3, ij] + gate_mid * tend[1, ij]
-        if cg_on && gate_low > 0.5f0 && !change_gate_open_dev(pchange[ij], cg_a, cg_b, cg_thresh)
+        if cg_on && gate_low > 0.5f0 && !change_gate_open_dev(pchange[ij], cg_p_thresh)
             tendency = 0.0f0
         end
         hist3[ij] = hist2[ij]; hist2[ij] = hist1[ij]; hist1[ij] = sic_now
@@ -515,7 +522,8 @@ function ml_seaice_sweep_kernels!(
         B.sic, B.sst, B.land_fraction, B.is_arctic, B.is_antarctic,
         B.mean_rsds, B.mean_lw, B.mean_wind, B.mean_tas, B.mean_tdps, B.mean_tos,
         B.tos_ceil_edges, B.tos_ceil_tbl,
-        sea_ice_model.tos_ceiling_from_training > 0)
+        sea_ice_model.tos_ceiling_from_training > 0,
+        sea_ice_model.tos_ceiling_cutoff > 0 ? Float32(sea_ice_model.tos_ceiling_cutoff) : Inf32)
     KernelAbstractions.synchronize(dev)      # cross reads the snapshot and hemisphere prep writes
 
     launch!(arch, LinearWorkOrder, (npoints,), seaice_cross_kernel!,
@@ -550,8 +558,9 @@ function ml_seaice_sweep_kernels!(
         sea_ice_model.highsic_gate_center, sea_ice_model.highsic_gate_width,
         sea_ice_model.lowsic_gate_center, sea_ice_model.lowsic_gate_width,
         sea_ice_model.lowsic_gate_center_south, sea_ice_model.lowsic_gate_width_south,
-        sea_ice_model.changegate_threshold > 0f0, sea_ice_model.changegate_threshold,
-        sea_ice_model.changegate_calib_a, sea_ice_model.changegate_calib_b,
+        sea_ice_model.changegate_threshold > 0f0,
+        changegate_p_threshold(sea_ice_model.changegate_calib_a, sea_ice_model.changegate_calib_b,
+                               sea_ice_model.changegate_threshold),
         T(sea_ice_model.temp_freeze), T(sea_ice_model.melt_rate), T(sea_ice_model.freeze_rate),
         T(dt_seconds))
 
@@ -632,7 +641,20 @@ function ml_seaice_accumulate_kernel!(
         rsds, longwave_down, wind10, tas, land_fraction,
         B.is_arctic, B.is_antarctic, humid, surface_pressure,
         Int32(nlayers), have_humidity, Float32(sea_ice_model.tos_floor))
-    KernelAbstractions.synchronize(Architectures.device(arch))
+    # [2026-11-27] NO synchronize here, deliberately. `launch!` documents that kernels run on the
+    # default stream, so this launch is ordered against both the dynamical core's kernels and the
+    # next timestep's accumulation without the host taking part; the rest of this repository
+    # relies on exactly that -- 97 launches against 3 synchronizes, all three at a setup boundary
+    # (a host-to-device orography transfer, a CUDA graph capture), none inside the time loop.
+    # Nothing between here and the 5-day sweep reads these accumulators or `sst` on the host: the
+    # serial accumulation loop is skipped on this path and `accum_count` is a host-only counter.
+    #
+    # It used to synchronize every timestep, and that is a trap worth recording. The launch is
+    # asynchronous, so the wait drained a whole timestep of the model's OWN queued work and
+    # charged it to this component: at T127 with 31 layers the reported accumulation cost was 61%
+    # of wall against a 5-day update of 0.07 s, i.e. the accumulation appeared to cost more than
+    # the entire dynamical core, which it cannot. The cost was real -- a per-step host-device
+    # round trip defeats the overlap a device run depends on -- but its attribution was not.
     return nothing
 end
 

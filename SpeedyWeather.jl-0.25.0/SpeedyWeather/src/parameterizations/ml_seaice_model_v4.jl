@@ -89,6 +89,9 @@ struct MLWeightsChangeGateV4
     bm::Vector{Float32}
     Wc::Matrix{Float32}; bc::Vector{Float32}     # class_head: [unchanged, changed]
     Wch::Matrix{Float32}; bch::Vector{Float32}   # changed_head
+    # the gate unit, empty when the package does not declare one; see read_gate_head_declaration
+    has_gate_head::Bool
+    Wg::Matrix{Float32}; bg::Vector{Float32}
     tau_changed_param::Float32
     tau_floor::Float32
     dt::Float32
@@ -150,10 +153,18 @@ MLWeightsV4(W, b, Wm, bm, Wc, bc, Wi, bi, Wd, bd, tau_inc, tau_dec, tau_floor, d
                 norm_mean, norm_std, cross_mean, cross_std, rld_mean, rld_std,
                 has_tdps, tdps_mean, tdps_std, has_tos, Int32(0), 0f0, 1f0, 0f0)
 
+# [2026-11-26] The gate unit's three fields (`has_gate_head`, `Wg`, `bg`) were added to the struct
+# above on 2026-11-25 but not to this compatibility constructor, which therefore forwarded 25
+# arguments to a 28-field struct and could not be called at all. Production never reached it -- the
+# loader below fills every field itself -- so the breakage only surfaced when the shipped
+# verification test for the no-tos layout was run against this tree. A package that predates the
+# gate unit carries no gate unit, so the omitted fields take the loader's own empty representation.
 MLWeightsChangeGateV4(W, b, Wm, bm, Wc, bc, Wch, bch, tau_changed, tau_floor, dt,
                       norm_mean, norm_std, cross_mean, cross_std, rld_mean, rld_std,
                       has_tdps, tdps_mean, tdps_std, has_tos) =
-    MLWeightsChangeGateV4(W, b, Wm, bm, Wc, bc, Wch, bch, tau_changed, tau_floor, dt,
+    MLWeightsChangeGateV4(W, b, Wm, bm, Wc, bc, Wch, bch,
+                          false, zeros(Float32, 0, 0), Float32[],
+                          tau_changed, tau_floor, dt,
                           norm_mean, norm_std, cross_mean, cross_std, rld_mean, rld_std,
                           has_tdps, tdps_mean, tdps_std, has_tos, Int32(0), 0f0, 1f0, 0f0)
 
@@ -177,6 +188,34 @@ function read_tos_declaration(dir::String)
             tos_centre = parse(Float32, kv["tos_centre"]),
             tos_scale = parse(Float32, kv["tos_scale"]),
             tos_tol = parse(Float32, kv["tos_tol"]))
+end
+
+# The low band's gate unit. A band may carry a unit whose only consumer is the gate on its own
+# increment; the gate is then sigmoid of that unit, with its decision point and its sharpness
+# already folded into the unit's weights at export, so inference carries NO gate parameter. The
+# predecessor instead compared the band's change probability against a threshold the component had
+# to hold, with a Platt calibration in front of it -- and that pair collapses exactly to one
+# threshold on the raw probability, which is why it was never doing any calibrating.
+#
+# Declared rather than inferred, for the reason tos_column.txt is: a package with the unit and one
+# without differ by two small tensors, and silently pairing the wrong inference path with either
+# would apply the gate twice or not at all.
+function read_gate_head_declaration(dir::String)
+    path = joinpath(dir, "gate_head.txt")
+    isfile(path) || return (; gate_head = false)
+    kv = Dict{String, String}()
+    for line in eachline(path)
+        line = strip(line)
+        (isempty(line) || startswith(line, "#")) && continue
+        parts = split(line, '='; limit = 2)
+        length(parts) == 2 || error("$(path): cannot parse line \"$(line)\"")
+        kv[strip(parts[1])] = strip(parts[2])
+    end
+    get(kv, "gate_head", "0") == "1" || return (; gate_head = false)
+    get(kv, "folded", "0") == "1" ||
+        error("$(path): gate_head=1 needs folded=1. An unfolded unit still has a threshold and a " *
+              "width outside its weights, which is exactly what this form exists to remove.")
+    return (; gate_head = true)
 end
 
 # has_tos. A band may be trained WITHOUT the ocean temperature column -- in the high
@@ -247,12 +286,21 @@ function load_ml_weights_changegate_v4(dir::String; tau_floor::Float32=1.0f0, dt
     tdps_mean = has_tdps ? tensors["norm.tdps_mean"] : 0f0
     tdps_std = has_tdps ? tensors["norm.tdps_std"] : 1f0
     tosdecl = read_tos_declaration(dir)
+    gatedecl = read_gate_head_declaration(dir)
+    gatedecl.gate_head && !haskey(tensors, "gate_head.weight") &&
+        error("$(dir): gate_head.txt declares a gate unit but the manifest has no gate_head.weight")
+    !gatedecl.gate_head && haskey(tensors, "gate_head.weight") &&
+        error("$(dir): the manifest carries gate_head.weight but gate_head.txt does not declare " *
+              "it, so the gate would be silently ignored")
 
     return MLWeightsChangeGateV4(
         W, b,
         tensors["momentum_mlp.0.weight"], tensors["momentum_mlp.0.bias"],
         tensors["class_head.weight"], tensors["class_head.bias"],
         tensors["changed_head.weight"], tensors["changed_head.bias"],
+        gatedecl.gate_head,
+        gatedecl.gate_head ? tensors["gate_head.weight"] : zeros(Float32, 0, 0),
+        gatedecl.gate_head ? tensors["gate_head.bias"] : Float32[],
         tensors["tau_changed_param"][1],
         tau_floor, dt,
         tensors["norm.mean"], tensors["norm.std"],
@@ -386,8 +434,18 @@ function ml_forward_v4(w::MLWeightsChangeGateV4, x::Vector{Float32}, sic_raw::Fl
 
     tau_changed = w.tau_floor + softplus(w.tau_changed_param)
     decay_changed = exp(-w.dt / tau_changed)
-
-    return p_changed * (sic_eq_changed - sic_raw) * (1f0 - decay_changed)
+    tendency = p_changed * (sic_eq_changed - sic_raw) * (1f0 - decay_changed)
+    # [2026-11-25] The gate unit, when the package declares one. It was added to the FLAT forward
+    # pass on 2026-11-21 and not to this one, so for six days every CPU coupled run of a gate-head
+    # package ran the low band with NO gate at all: the external threshold is refused by
+    # initialize! precisely because "the gate is inside the band", and the gate inside the band was
+    # never reached. Measured on the warmnotos low band, the two paths differed by up to 0.906 in
+    # five-day tendency; on a package without a unit they agree to 4e-7. The expression is the one
+    # the band was trained with and the one the flat path uses.
+    if w.has_gate_head
+        tendency *= sigmoid((w.Wg' * combined .+ w.bg)[1])
+    end
+    return tendency
 end
 
 """
@@ -415,7 +473,18 @@ function ml_forward_changegate_with_prob(w::MLWeightsChangeGateV4, x::Vector{Flo
     sic_eq_changed = sigmoid(changed_logit)
     tau_changed = w.tau_floor + softplus(w.tau_changed_param)
     decay_changed = exp(-w.dt / tau_changed)
-    return p_changed * (sic_eq_changed - sic_raw) * (1f0 - decay_changed), p_changed
+    tendency = p_changed * (sic_eq_changed - sic_raw) * (1f0 - decay_changed)
+    # [2026-11-25] The gate unit, when the package declares one. It was added to the FLAT forward
+    # pass on 2026-11-21 and not to this one, so for six days every CPU coupled run of a gate-head
+    # package ran the low band with NO gate at all: the external threshold is refused by
+    # initialize! precisely because "the gate is inside the band", and the gate inside the band was
+    # never reached. Measured on the warmnotos low band, the two paths differed by up to 0.906 in
+    # five-day tendency; on a package without a unit they agree to 4e-7. The expression is the one
+    # the band was trained with and the one the flat path uses.
+    if w.has_gate_head
+        tendency *= sigmoid((w.Wg' * combined .+ w.bg)[1])
+    end
+    return tendency, p_changed
 end
 
 function ml_forward_v4(w::MLWeightsV4, x::Vector{Float32}, sic_raw::Float32, hist3::NTuple{3,Float32})
@@ -504,6 +573,14 @@ struct MLWeightsFlatV4{V <: AbstractVector{Float32}, M <: AbstractMatrix{Float32
     has_tdps::Bool
     tdps_mean::Float32
     tdps_std::Float32
+    # [2026-11-26] A band may be trained WITHOUT the ocean-temperature column, and the flat layout
+    # has to drop the slot rather than leave a gap: the serial path emits
+    # [sic, rsds, rld, wind, tas, (tdps,) cross...] for such a band. This flag was on the loaded
+    # weights but was not carried across into the flat ones, so `ml_normalize_flat_v4!` wrote the
+    # six base slots unconditionally and then indexed one past the end of an 8-row scratch column.
+    # The serial sweep was correct throughout; only `kernel_sweep` and the GPU path were affected,
+    # and they were never run against a package without the column until it became the shipped one.
+    has_tos::Bool
     nin::Int
     H::Int
     Mm::Int
@@ -525,6 +602,11 @@ struct MLWeightsFlatChangeGateV4{V <: AbstractVector{Float32}, M <: AbstractMatr
     bc::V
     Wch::V      # changed head, single output
     bch::Float32
+    # the gate unit, single output. Length 0 when the package declares none, which keeps one
+    # concrete type for both forms -- a device build adapts the same struct either way.
+    has_gate_head::Bool
+    Wg::V
+    bg::Float32
     tau_changed_param::Float32
     tau_floor::Float32
     dt::Float32
@@ -537,6 +619,14 @@ struct MLWeightsFlatChangeGateV4{V <: AbstractVector{Float32}, M <: AbstractMatr
     has_tdps::Bool
     tdps_mean::Float32
     tdps_std::Float32
+    # [2026-11-26] A band may be trained WITHOUT the ocean-temperature column, and the flat layout
+    # has to drop the slot rather than leave a gap: the serial path emits
+    # [sic, rsds, rld, wind, tas, (tdps,) cross...] for such a band. This flag was on the loaded
+    # weights but was not carried across into the flat ones, so `ml_normalize_flat_v4!` wrote the
+    # six base slots unconditionally and then indexed one past the end of an 8-row scratch column.
+    # The serial sweep was correct throughout; only `kernel_sweep` and the GPU path were affected,
+    # and they were never run against a package without the column until it became the shipped one.
+    has_tos::Bool
     nin::Int
     H::Int
     Mm::Int
@@ -576,7 +666,7 @@ function flatten_weights_v4(w::MLWeightsV4)
         vec(copy(w.Wd)), w.bd[1],
         w.tau_inc_param, w.tau_dec_param, w.tau_floor, w.dt,
         copy(w.norm_mean), copy(w.norm_std), copy(w.cross_mean), copy(w.cross_std),
-        w.rld_mean, w.rld_std, w.has_tdps, w.tdps_mean, w.tdps_std,
+        w.rld_mean, w.rld_std, w.has_tdps, w.tdps_mean, w.tdps_std, w.has_tos,
         nin, H, Mm, length(w.cross_mean),
         w.tos_form, w.tos_centre, w.tos_scale, w.tos_tol,
     )
@@ -591,9 +681,12 @@ function flatten_weights_v4(w::MLWeightsChangeGateV4)
         copy(w.Wm), copy(w.bm),
         copy(w.Wc), copy(w.bc),
         vec(copy(w.Wch)), w.bch[1],
+        w.has_gate_head,
+        w.has_gate_head ? vec(copy(w.Wg)) : Float32[],
+        w.has_gate_head ? w.bg[1] : 0f0,
         w.tau_changed_param, w.tau_floor, w.dt,
         copy(w.norm_mean), copy(w.norm_std), copy(w.cross_mean), copy(w.cross_std),
-        w.rld_mean, w.rld_std, w.has_tdps, w.tdps_mean, w.tdps_std,
+        w.rld_mean, w.rld_std, w.has_tdps, w.tdps_mean, w.tdps_std, w.has_tos,
         nin, H, Mm, length(w.cross_mean),
         w.tos_form, w.tos_centre, w.tos_scale, w.tos_tol,
     )
@@ -617,14 +710,20 @@ const MLWeightsFlatChangeGateV4CPU = MLWeightsFlatChangeGateV4{Vector{Float32}, 
 @inline function ml_normalize_flat_v4!(xb, ij, w, siconc, tos, rsds, rld, sfcwind, tas, tdps,
                                        c1::Float32, c2::Float32, c3::Float32)
     m = w.norm_mean; s = w.norm_std
+    # tos keeps slot 2 of the NORMALISATION arrays whether or not the band uses it, so the indices
+    # into m and s are fixed while the slot in `xb` is skipped for a band that drops the column.
     xb[1, ij] = (siconc - m[1]) / max(s[1], 1f-6)
-    xb[2, ij] = w.tos_form == Int32(1) ? tanh((tos - w.tos_centre) / w.tos_scale) :
-                (tos - m[2]) / max(s[2], 1f-6)
-    xb[3, ij] = (rsds - m[3]) / max(s[3], 1f-6)
-    xb[4, ij] = (rld - w.rld_mean) / max(w.rld_std, 1f-6)
-    xb[5, ij] = (sfcwind - m[5]) / max(s[5], 1f-6)
-    xb[6, ij] = (tas - m[6]) / max(s[6], 1f-6)
-    k = 6
+    k = 1
+    if w.has_tos
+        k += 1
+        xb[k, ij] = w.tos_form == Int32(1) ? tanh((tos - w.tos_centre) / w.tos_scale) :
+                    (tos - m[2]) / max(s[2], 1f-6)
+    end
+    xb[k + 1, ij] = (rsds - m[3]) / max(s[3], 1f-6)
+    xb[k + 2, ij] = (rld - w.rld_mean) / max(w.rld_std, 1f-6)
+    xb[k + 3, ij] = (sfcwind - m[5]) / max(s[5], 1f-6)
+    xb[k + 4, ij] = (tas - m[6]) / max(s[6], 1f-6)
+    k += 4
     if w.has_tdps
         k += 1
         xb[k, ij] = (tdps - w.tdps_mean) / max(w.tdps_std, 1f-6)
@@ -752,7 +851,14 @@ Allocation-free change-gate forward pass, returning (tendency, p_changed) exactl
     sic_eq_changed = sigmoid(changed_logit)
     tau_changed = w.tau_floor + softplus(w.tau_changed_param)
     decay_changed = exp(-w.dt / tau_changed)
-    return p_changed * (sic_eq_changed - sic_raw) * (1f0 - decay_changed), p_changed
+    tendency = p_changed * (sic_eq_changed - sic_raw) * (1f0 - decay_changed)
+    # The gate, when the band carries its own unit: a bare sigmoid, because the decision point and
+    # the sharpness are already inside the unit's weights. This is the SAME expression the band was
+    # trained with, so the trained and the deployed gate are one thing rather than two.
+    if w.has_gate_head
+        tendency *= sigmoid(_flat_head(w.Wg, w.bg, h2, mb, ij, H, Mm))
+    end
+    return tendency, p_changed
 end
 
 end # module

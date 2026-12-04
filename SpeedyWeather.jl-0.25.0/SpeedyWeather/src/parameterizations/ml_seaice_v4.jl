@@ -38,26 +38,36 @@ export MLSeaIceV4
     "Interval between neural sea-ice updates; matches the training target interval."
     update_every::Second = Day(5)
 
+    # [2026-11-26] The three weight directories below and the four gate parameters further down are
+    # ONE setting, not seven: the gate is re-swept on the training years whenever the weights change
+    # and a gate carried over from another package has been measured to cost more than any other
+    # single choice here. They move together, and `curvature_laplacian` and `curvature_tanh_scale`
+    # move with them too, because they are part of the input column's definition rather than
+    # options over it. [2026-11-28] The package named here is s64wtgh, whose gate is
+    # (0.14, 0.055, 0.93, 0.03) north and (0.16, 0.115) south -- re-swept for it. The SOUTHERN gate
+    # moves a long way from its predecessor s64wt's (0.01, 0.005) because this low band carries its
+    # own trained gate unit, so the external blend no longer has to stand in for one; that is why a
+    # gate may never be inherited across packages even when the two differ in one band.
     "Exported weights for the intermediate-SIC model shared by both hemispheres."
-    weights_dir_mid::String = joinpath(@__DIR__, "ml_seaice_weights_v4_wttos_unified_mid")
+    weights_dir_mid::String = joinpath(@__DIR__, "ml_seaice_weights_v4_s64wtgh_unified_mid")
 
     "Exported weights for the Arctic high-SIC model, including its ocean-temperature feature declaration."
-    weights_dir_highsic::String = joinpath(@__DIR__, "ml_seaice_weights_v4_wttos_north_high")
+    weights_dir_highsic::String = joinpath(@__DIR__, "ml_seaice_weights_v4_s64wtgh_north_high")
 
     "Centre of the sigmoid transition between intermediate and high SIC in the Arctic."
-    highsic_gate_center::Float32 = 0.65f0
+    highsic_gate_center::Float32 = 0.93f0
 
     "Width of the Arctic intermediate-to-high SIC blending transition."
-    highsic_gate_width::Float32 = 0.05f0
+    highsic_gate_width::Float32 = 0.03f0
 
     "Exported weights for the low-SIC change-gated model shared by both hemispheres."
-    weights_dir_lowsic::String = joinpath(@__DIR__, "ml_seaice_weights_v4_wttos_unified_low")
+    weights_dir_lowsic::String = joinpath(@__DIR__, "ml_seaice_weights_v4_s64wtgh_unified_low")
 
     "Centre of the Northern low-to-intermediate SIC blending transition."
-    lowsic_gate_center::Float32 = 0.21f0
+    lowsic_gate_center::Float32 = 0.14f0
 
     "Width of the Northern low-to-intermediate SIC blending transition."
-    lowsic_gate_width::Float32 = 0.02f0
+    lowsic_gate_width::Float32 = 0.055f0
 
     "Initial Northern SIC and three previous update states, stored as Float32 binary data."
     initial_sic_path::String = joinpath(@__DIR__, "ml_seaice_weights", "initial_sic.bin")
@@ -83,8 +93,12 @@ export MLSeaIceV4
     "Compute the resolved-curvature factor from the grid-spacing scale factors during initialisation."
     curvature_k_auto::Bool = false
 
+    # [2026-11-28] ZERO because the shipped low band carries a TRAINED gate unit: the gate is
+    # inside the band, folded into `gate_head` at export, and `initialize!` refuses the package if
+    # this threshold is positive. The two calibration fields below are therefore dead for the
+    # shipped set; they are kept because a package without a gate head still needs them.
     "Threshold on calibrated low-SIC change probability; below it the concentration remains unchanged."
-    changegate_threshold::Float32 = 0.5f0
+    changegate_threshold::Float32 = 0f0
     "Platt-calibration slope for the low-SIC change probability."
     changegate_calib_a::Float32 = 1.14784f0
     "Platt-calibration intercept for the low-SIC change probability."
@@ -92,6 +106,49 @@ export MLSeaIceV4
 
     "Enable the SIC-dependent upper bound on ocean-temperature input estimated from training data. Only the network input is constrained; the ocean state is unchanged."
     tos_ceiling_from_training::Float64 = 1.0
+
+    "Width in K of the ceiling's dead zone. The ceiling is the per-SIC-bin MAXIMUM tos of the training years, so a training sample never sits more than 0.25 K above it (0 K in the south); an excursion far above it is therefore not the under-ice artefact the ceiling was built to repair but a different ocean, and pinning it to the ceiling hands the network a cold input it would read as ice-bearing water. With a positive cutoff the ceiling subtracts at most this much, so a small excursion is still flattened onto the envelope edge and a large one passes through almost unchanged. Zero keeps the unbounded clamp."
+    tos_ceiling_cutoff::Float64 = 0.0
+
+    "Ocean temperature the network is shown where the training rows hold no information. Under ice the reanalysis defines no ocean temperature and the cache was filled with a constant, so on that subpopulation tos has zero variance and the fitted response to it is arbitrary -- measured, the sensitivity is -0.005 per K below the constant and -0.09 to -0.14 above it. The existing ceiling addresses the same extrapolation but is the per-bin MAXIMUM of the training years, which on a spike distribution is set by a few outlier rows and sits about 1.6 K above what the rows actually hold, so it never engages where it matters. This bound is the held value itself."
+    tos_fill_value::Float64 = 271.46
+
+    """Strength of the under-ice ocean relaxation, per update cycle. 0 (the default) disables it and
+    reproduces every earlier run bit for bit; 1 relaxes fully each cycle.
+
+    WHY THIS EXISTS. The host's own surface flux scheme already declares the water under ice to be
+    at the freezing point: with `sea_ice_skin_temperature` on, the ice tile's basal conduction is
+    `ℵ * skin_conductivity * (ocean_freezing_temperature - T_skin) / cp`, using the CONSTANT 271.35
+    and not `sst[ij]` (surface_fluxes/heat.jl:126, :217). The atmosphere likewise never sees the
+    under-ice SST -- only the open-water fraction `(1 - ℵ)` carries `flux_water`. So under the pack
+    the slab's prognostic temperature receives a flux that does not depend on its own value: there
+    is no restoring term and it random-walks. This component is the ONLY consumer that reads it.
+
+    MEASURED, 1990, northern ocean poleward of 60N, tos minus 271.46 at matched concentration,
+    coupled against ERA5 on the same day: ERA5 reaches the freezing point at about SIC 0.50
+    (+0.0278 at 0.50-0.70, +0.0010 at 0.70-0.85, +0.0004 above) while the host sits at +1.0490,
+    +0.8597 and +0.4075, with 2.4x to 24x of ERA5's spatial spread. The host's drift is in the
+    LEVEL only: at SIC 0.30-0.50 its five-day warming RATE matches ERA5's to 0.3% (+0.2095 against
+    +0.2102). Recomputing the mid band's tendency on the dump's own rows with the excess relaxed
+    away accounts for 45% of the 1990 melt season (-0.738 -> -0.403 summed over 31 blocks),
+    concentrated in 10 June to 25 July and peaking at 61% on 5 July -- which is the June-July
+    onset window this project had not explained.
+
+    The freezing point used is `temp_freeze`, 273.15 - 1.8 = 271.35, which is already the same
+    number as the flux scheme's `ocean_freezing_temperature`, so this introduces no new constant."""
+    under_ice_sst_relax::Float64 = 0.0
+
+    "Centre in SIC of the relaxation's sigmoid. READ OFF ERA5, not chosen: its under-ice tos reaches the freezing point at about SIC 0.50, where the host is 1.05 K above it. Note this is NOT the fill-fraction crossing (0.695), which is the statistic the earlier `tosfill` line was closed on -- at 0.50-0.70 a third of ERA5's cells are off the fill, but only by 0.07 K, so the mean is at freezing while the fill fraction says otherwise."
+    under_ice_sst_center::Float64 = 0.50
+
+    "Width in SIC of the relaxation's sigmoid. Must be positive when the relaxation is on."
+    under_ice_sst_width::Float64 = 0.05
+
+    "Centre in SIC of the sigmoid that mixes the fill bound in."
+    tos_fill_center::Float64 = 0.30
+
+    "Width in SIC of that sigmoid. ZERO DISABLES the bound, and zero is the default. It was briefly made the default on 2026-11-23 on a clean 3 yr T63 coupled run and REVERTED the same day when the offline TEST set was finally run: on reanalysis forcing the bound costs 0.056 of northern rollout CORR (0.96847 to 0.91254 over 1992/1993/2010/2017) and triples the area-mean bias. The reason is that the centre of 0.30 is in the wrong place. The degeneracy this bound was built for is real only above SIC 0.70, where 92.6% of the northern training rows hold the fill value exactly; at 0.30-0.50 only 0.1% do and the sigmoid weight is already 0.810, so there the bound clamps a fully real distribution and removes 0.52 K of genuine signal. The coupled improvement therefore came from suppressing a real input, not from repairing a degenerate one. Re-centring near 0.70 is the principled form, but expect the coupled benefit to shrink with it, because that benefit lived in 0.30-0.70."
+    tos_fill_width::Float64 = 0.0
 
     "Enable the optional Northern spectral Laplacian diffusion pass."
     apply_spectral_diffusion::Bool = false
@@ -113,10 +170,10 @@ export MLSeaIceV4
     lat_limit_south::Float64 = 55.0
 
     "Centre of the Southern low-to-intermediate SIC blending transition."
-    lowsic_gate_center_south::Float32 = 0.04f0
+    lowsic_gate_center_south::Float32 = 0.16f0
 
     "Width of the Southern low-to-intermediate SIC blending transition."
-    lowsic_gate_width_south::Float32 = 0.005f0
+    lowsic_gate_width_south::Float32 = 0.115f0
 
     "Enable the optional Southern spectral Laplacian diffusion pass."
     apply_spectral_diffusion_south::Bool = false
@@ -455,6 +512,17 @@ function initialize!(vars::Variables, sea_ice_model::MLSeaIceV4, model::Primitiv
         sea_ice_model.sic_snapshot = zeros(Float32, npoints)
     end
 
+    # [2026-11-24] the under-ice relaxation divides by its width, and a strength outside [0, 1]
+    # would either do nothing or overshoot past the freezing point within one cycle.
+    if sea_ice_model.under_ice_sst_relax > 0
+        sea_ice_model.under_ice_sst_width > 0 ||
+            error("MLSeaIceV4: under_ice_sst_relax > 0 needs a positive under_ice_sst_width, got " *
+                  "$(sea_ice_model.under_ice_sst_width)")
+        sea_ice_model.under_ice_sst_relax <= 1 ||
+            error("MLSeaIceV4: under_ice_sst_relax must be in (0, 1], got " *
+                  "$(sea_ice_model.under_ice_sst_relax)")
+    end
+
     if sea_ice_model.flat_forward
         fm = flatten_weights_v4(sea_ice_model.weights_mid)
         fh = flatten_weights_v4(sea_ice_model.weights_highsic)
@@ -506,7 +574,9 @@ function initialize!(vars::Variables, sea_ice_model::MLSeaIceV4, model::Primitiv
     # on the host, and pushed back once at the end. On the CPU this is two copies of npoints floats,
     # paid once per run; it is NOT inside any loop.
     sic_host = Array(ℵ.data)
-    sst_host = Array(vars.prognostic.ocean.sea_surface_temperature.data)
+    # the current step, for the same reason as above; `get_step` on a step-less field is the
+    # whole field, so this reads either host
+    sst_host = Array(get_step(vars.prognostic.ocean.sea_surface_temperature.data))
 
     if !isempty(sea_ice_model.initial_sic_path) && isfile(sea_ice_model.initial_sic_path)
         raw = reinterpret(Float32, read(sea_ice_model.initial_sic_path))
@@ -558,6 +628,29 @@ function initialize!(vars::Variables, sea_ice_model::MLSeaIceV4, model::Primitiv
         error("MLSeaIceV4: cross_from_snapshot = false is a sequential sweep that reads the " *
               "sea-ice field it is writing, feeding the networks cross columns they were never " *
               "fitted against. It is not supported.")
+    # [2026-11-21] A low band that carries its own gate unit applies the gate inside its forward
+    # pass, so the external threshold must be off: leaving it on gates the same increment twice,
+    # once softly and once hard, which is neither form and silently costs ice. Refused rather than
+    # quietly overridden, because the two are chosen in different places -- the threshold on the
+    # command line, the unit inside the weight package.
+    if sea_ice_model.weights_lowsic.has_gate_head && sea_ice_model.changegate_threshold > 0
+        error("MLSeaIceV4: $(sea_ice_model.weights_dir_lowsic) declares a gate unit, which applies " *
+              "the gate inside the band. changegate_threshold must then be 0, not " *
+              "$(sea_ice_model.changegate_threshold) -- drop the \"cg\" flag for this weight set.")
+    end
+    # [2026-11-21] The change gate compares the raw probability against one threshold derived from
+    # the Platt constants; that derivation inverts a monotone sigmoid, which needs a positive slope
+    # and a threshold strictly inside (0, 1). Nothing in the shipped packages violates either, and
+    # a violation would silently invert the gate rather than fail.
+    if sea_ice_model.changegate_threshold > 0
+        sea_ice_model.changegate_calib_a > 0 ||
+            error("MLSeaIceV4: changegate_calib_a must be positive, got " *
+                  "$(sea_ice_model.changegate_calib_a): the change gate is a monotone test on the " *
+                  "low band's probability and a non-positive slope would reverse it")
+        sea_ice_model.changegate_threshold < 1 ||
+            error("MLSeaIceV4: changegate_threshold must be below 1, got " *
+                  "$(sea_ice_model.changegate_threshold)")
+    end
     if sea_ice_model.kernel_sweep
         sea_ice_model.flat_forward ||
             error("MLSeaIceV4: kernel_sweep needs flat_forward = true -- the kernels pass each " *
@@ -602,7 +695,14 @@ function timestep!(vars::Variables, sea_ice_model::MLSeaIceV4, model::PrimitiveE
     _t_entry = time_ns()
     ℵ = vars.prognostic.ocean.sea_ice_concentration
     haskey(vars.prognostic.ocean, :sea_surface_temperature) || return nothing
-    sst = vars.prognostic.ocean.sea_surface_temperature
+    # [2026-11-22] v0.25.0 gives a dynamic ocean its own time stepper, so SlabOcean declares the sea
+    # surface temperature with a STEP dimension (OceanXYT). `sst[ij]` would then linear-index into
+    # step 1 rather than the current step -- silently, and this component WRITES to sst (it clamps
+    # it to the freezing point below), so the write would land on the wrong step. `get_step` returns
+    # a view, so the writes still reach the field. A field without a step dimension is returned
+    # whole, which is what PrescribedOcean and the old host both give.
+    sst = get_prognostic_step(vars.prognostic.ocean.sea_surface_temperature,
+                              time_stepper(model.time_stepping, :ocean), sea_ice_model)
 
     rsds = vars.parameterizations.surface_shortwave_down
     Rld = vars.parameterizations.surface_longwave_down
@@ -686,6 +786,12 @@ function timestep!(vars::Variables, sea_ice_model::MLSeaIceV4, model::PrimitiveE
     (; coslat2) = sea_ice_model
     # how many cross inputs the loaded weights expect; drives whether the 4th-difference column is built
     tos_ceil_on = sea_ice_model.tos_ceiling_from_training > 0
+    # zero means the historical unbounded clamp, so the shipped default is unchanged
+    tos_ceil_cut = sea_ice_model.tos_ceiling_cutoff > 0 ? Float32(sea_ice_model.tos_ceiling_cutoff) : Inf32
+    tos_fill_on = sea_ice_model.tos_fill_width > 0
+    tos_fill_v = Float32(sea_ice_model.tos_fill_value)
+    tos_fill_c = Float32(sea_ice_model.tos_fill_center)
+    tos_fill_w = Float32(sea_ice_model.tos_fill_width)
     n_cross = length(sea_ice_model.weights_mid.cross_mean)
     curv_tanh_scale = Float32(sea_ice_model.curvature_tanh_scale)
     curv_tanh_on = curv_tanh_scale > 0
@@ -694,13 +800,23 @@ function timestep!(vars::Variables, sea_ice_model::MLSeaIceV4, model::PrimitiveE
     cg_a = sea_ice_model.changegate_calib_a
     cg_b = sea_ice_model.changegate_calib_b
     cg_on = cg_thresh > 0f0
-    # Platt scaling of the low band's change probability, then the threshold. Clamped away from the
-    # endpoints because the logit of an exactly saturated softmax is not finite.
-    @inline function change_gate_open(p::Float32)
-        pc = clamp(p, 1f-6, 1f0 - 1f-6)
-        z = log(pc / (1f0 - pc))
-        return 1f0 / (1f0 + exp(-(cg_a * z + cg_b))) >= cg_thresh
+    # [2026-11-21] The Platt calibration of the low band's change probability collapses exactly to
+    # a single threshold on the raw probability, and that is what is compared here. Thresholding
+    # sigmoid(a*logit(p) + b) at t is, for a > 0, the same test as
+    #
+    #     p >= sigmoid((logit(t) - b) / a)
+    #
+    # because the sigmoid and the logit are both monotone and cancel; with the shipped a, b and
+    # t = 0.5 the threshold is 0.76111823. The two calibration constants are therefore an
+    # initialisation detail, not part of the inference path, and the clamp that used to guard the
+    # logit of a saturated softmax is gone with the logit. Verified against the previous expression
+    # over two million probabilities, including the threshold itself and its two float neighbours:
+    # not one decision differs.
+    cg_p_thresh = let
+        zt = log(cg_thresh / (1f0 - cg_thresh))
+        1f0 / (1f0 + exp(-((zt - cg_b) / cg_a)))
     end
+    @inline change_gate_open(p::Float32) = p >= cg_p_thresh
     n_cross_s = n_cross
     (; tos_prev_mean, sic_hist1, sic_hist2, sic_hist3, initialized) = sea_ice_model
     flat_on = sea_ice_model.flat_forward
@@ -850,7 +966,16 @@ function timestep!(vars::Variables, sea_ice_model::MLSeaIceV4, model::PrimitiveE
 
             tos_in = Float32(tos_prev_mean[ij])
             if tos_ceil_on
-                tos_in = min(tos_in, tos_ceiling(sic_now, true))
+                let ceil = tos_ceiling(sic_now, true), ex = tos_in - ceil
+                    # the dead-zone branch returns ceil itself, so the default (cut = Inf) is
+                    # bit-identical to the min() this replaced; tos_in - ex need not be
+                    ex > 0f0 && (tos_in = ex <= tos_ceil_cut ? ceil : tos_in - tos_ceil_cut)
+                end
+            end
+            if tos_fill_on
+                let w = 1f0 / (1f0 + exp(-(sic_now - tos_fill_c) / tos_fill_w))
+                    tos_in = (1f0 - w) * tos_in + w * min(tos_in, tos_fill_v)
+                end
             end
             c1 = cross2[1]; c2 = cross2[2]
             c3 = length(cross2) >= 3 ? cross2[3] : 0f0
@@ -887,6 +1012,19 @@ function timestep!(vars::Variables, sea_ice_model::MLSeaIceV4, model::PrimitiveE
             sic_hist3[ij] = sic_hist2[ij]; sic_hist2[ij] = sic_hist1[ij]; sic_hist1[ij] = sic_now
             tos_prev_mean[ij] = tos_mean_this_cycle
             ℵ[ij] = sic_next
+
+            # [2026-11-24] the restoring term the host lacks under ice: the slab's temperature there
+            # receives a flux computed from the freezing constant rather than from itself, so
+            # nothing pulls it back. Relaxing it onto the value the host's own flux scheme already
+            # assumes is what `under_ice_sst_relax` does; at 0 this block is inert. The weight uses
+            # the UPDATED concentration, which is the cover the next cycle accumulates under.
+            if sea_ice_model.under_ice_sst_relax > 0 && isfinite(sst[ij])
+                uw = Float32(sea_ice_model.under_ice_sst_width)
+                w_open = 1f0 / (1f0 + exp((sic_next - Float32(sea_ice_model.under_ice_sst_center)) / uw))
+                T_f = Float32(sea_ice_model.temp_freeze)
+                target = T_f + (sst[ij] - T_f) * w_open
+                sst[ij] += Float32(sea_ice_model.under_ice_sst_relax) * (target - sst[ij])
+            end
         elseif is_antarctic[ij] && isfinite(sst[ij])
             sic_now = Float32(ℵ[ij])
             rsds_mean = Float32(accum_rsds[ij] / n)
@@ -933,7 +1071,14 @@ function timestep!(vars::Variables, sea_ice_model::MLSeaIceV4, model::PrimitiveE
             # SAME unified weights as the Arctic branch above -- this is the point of "unified"
             tos_in_s = Float32(tos_prev_mean[ij])
             if tos_ceil_on
-                tos_in_s = min(tos_in_s, tos_ceiling(sic_now, false))
+                let ceil = tos_ceiling(sic_now, false), ex = tos_in_s - ceil
+                    ex > 0f0 && (tos_in_s = ex <= tos_ceil_cut ? ceil : tos_in_s - tos_ceil_cut)
+                end
+            end
+            if tos_fill_on
+                let w = 1f0 / (1f0 + exp(-(sic_now - tos_fill_c) / tos_fill_w))
+                    tos_in_s = (1f0 - w) * tos_in_s + w * min(tos_in_s, tos_fill_v)
+                end
             end
             c1s = cross2_s[1]; c2s = cross2_s[2]
             c3s = length(cross2_s) >= 3 ? cross2_s[3] : 0f0
@@ -964,6 +1109,19 @@ function timestep!(vars::Variables, sea_ice_model::MLSeaIceV4, model::PrimitiveE
             sic_hist3[ij] = sic_hist2[ij]; sic_hist2[ij] = sic_hist1[ij]; sic_hist1[ij] = sic_now
             tos_prev_mean[ij] = tos_mean_this_cycle
             ℵ[ij] = sic_next_s
+
+            # [2026-11-24] the restoring term the host lacks under ice: the slab's temperature there
+            # receives a flux computed from the freezing constant rather than from itself, so
+            # nothing pulls it back. Relaxing it onto the value the host's own flux scheme already
+            # assumes is what `under_ice_sst_relax` does; at 0 this block is inert. The weight uses
+            # the UPDATED concentration, which is the cover the next cycle accumulates under.
+            if sea_ice_model.under_ice_sst_relax > 0 && isfinite(sst[ij])
+                uw = Float32(sea_ice_model.under_ice_sst_width)
+                w_open = 1f0 / (1f0 + exp((sic_next_s - Float32(sea_ice_model.under_ice_sst_center)) / uw))
+                T_f = Float32(sea_ice_model.temp_freeze)
+                target = T_f + (sst[ij] - T_f) * w_open
+                sst[ij] += Float32(sea_ice_model.under_ice_sst_relax) * (target - sst[ij])
+            end
         elseif land_fraction[ij] < 1 && isfinite(sst[ij])
             sst_mean = Float32(accum_tos[ij] / n)
             dT = sst_mean - sea_ice_model.temp_freeze
@@ -1070,3 +1228,9 @@ function timestep!(vars::Variables, sea_ice_model::MLSeaIceV4, model::PrimitiveE
 
     return nothing
 end
+
+# The KernelAbstractions sweep is a third file of this same component, so it is included from here
+# rather than needing a second line in the host's own SpeedyWeather.jl. It must come LAST: it
+# refers to MLSeaIceV4, which is defined above. A host that already includes it separately should
+# drop that line, or the definitions are read twice.
+include("ml_seaice_v4_kernels.jl")

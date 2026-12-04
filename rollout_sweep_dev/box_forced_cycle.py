@@ -65,14 +65,30 @@ _WSETS = {"hw2curvtanh100": ("_hw2curvtanh100", "_hw2curvtanh100", None),
           # teacher under masking over ("tas","tdps","rld"). Shipped until 2026-11-19.
           "lapmtas": ("_hw2curvtanh100zeroprop_lap", "_hw2curvtanh100statemonog0.3_lap",
                       "_hw2curvtanh100selfdist1_dist64_l1_mtas100_md_lap"),
-          # the SHIPPED package: the mid band distilled from a teacher that carries the same
-          # coherent-warming penalty, and the high band on the indicator ocean-temperature column.
+          # the package wttos replaced, kept so a result recorded against it can be reproduced: the
+          # mid band distilled from a teacher that carries the same coherent-warming penalty, and the
+          # high band on the indicator ocean-temperature column.
           "wttos": ("_hw2curvtanh100zeroprop_lap", "_hw2curvtanh100statemonog0.3_tosindicator3_lap",
-                    "_hw2curvtanh100selfdist1_dist64_l1_wt100_mtas100_md_lap")}
+                    "_hw2curvtanh100selfdist1_dist64_l1_wt100_mtas100_md_lap"),
+          # the SHIPPED package: s64notos with the coherent-warming penalty on the mid TEACHER as
+          # well as the student, which is the one thing that set was missing. Low and high are
+          # s64notos's own checkpoints; only the mid band moved.
+          # [2026-11-28] the SHIPPED set: s64wt with the low band's trained gate head and the
+          # mid student's coherent-warming penalty restored. Gate swept for it, not inherited.
+          "s64wtgh": ("_hw2curvtanh100zeroprop_lap_gatehead", "_hw2curvtanh100statemonog0.3_notos_lap",
+                      "_hw2curvtanh100selfdist1_dist64_l1_wt100_mtas100_md_warm100_s64_lap"),
+          "s64wt": ("_hw2curvtanh100zeroprop_lap", "_hw2curvtanh100statemonog0.3_notos_lap",
+                    "_hw2curvtanh100selfdist1_dist64_l1_wt100_mtas100_md_s64_lap"),
+          # the set s64wt replaced. Its mid band is retrained with the input statistics accumulated in
+          # float64, which is what `stable_std` fixed in the cache builder; the high band DROPS the
+          # ocean temperature altogether rather than carrying either of its two forms, so it has one
+          # input fewer than every set above and needs no tos_column.txt.
+          "s64notos": ("_hw2curvtanh100zeroprop_lap", "_hw2curvtanh100statemonog0.3_notos_lap",
+                       "_hw2curvtanh100selfdist1_dist64_l1_mtas100_md_s64_lap")}
 DEADBAND = float(os.environ.get("DEADBAND", "0"))
-WSET = os.environ.get("WSET", "hw2curvtanh100")
+WSET = os.environ.get("WSET", "s64wtgh")
 _LM, _HI, _MID = _WSETS[WSET]
-_TAG = "" if WSET == "hw2curvtanh100" else f"_{WSET}"
+_TAG = "" if WSET == "hw2curvtanh100" else f"_{WSET}"   # the oldest set keeps the untagged filenames
 
 import central_pack_rollout as C
 from box_emulation import GATES, BLOCK_SECONDS

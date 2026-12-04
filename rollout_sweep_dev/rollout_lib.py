@@ -190,7 +190,17 @@ def laplacian_physical(sic2d, lat_coarse, spatial_block=SPATIAL_BLOCK):
 
 
 def sigmoid(x):
-    return 1.0 / (1.0 + np.exp(-x))
+    # [2026-11-26] Evaluated on the branch that cannot overflow. The one-expression form overflows
+    # np.exp for x below about -709 and emits a RuntimeWarning on every rollout block, even though
+    # the limit it returns there is the correct 0.0; the gate's own logit reaches that range when a
+    # cell is far inside the pack. Same values everywhere the old form was finite.
+    x = np.asarray(x, dtype=np.float64)
+    out = np.empty_like(x)
+    pos = x >= 0
+    out[pos] = 1.0 / (1.0 + np.exp(-x[pos]))
+    e = np.exp(x[~pos])
+    out[~pos] = e / (1.0 + e)
+    return out
 
 
 BAND_ARCH = {
@@ -227,13 +237,15 @@ def load_band_model_for_rollout(band_name, ckpt_name=None, cross_cols=None):
             feature_set=feature_set, normalize_phys=True, batch_size=L.BATCH_SIZE, use_cross=True, cross_cols=cross_cols,
         )
     in_dim = train_ds.X.shape[1]
+    ckpt = torch.load(CKPT_DIR / ckpt_name / "best.pt", map_location=L.DEVICE, weights_only=False)
     if arch["model_cls"] == "changegate":
+        # the gate unit is read off the checkpoint; see the note in central_pack_rollout.load
         model = L.ChangeGateClassifier(in_dim=in_dim, hidden=64, depth=4, tau_floor=L.TAU_FLOOR, dt=L.DT,
-                                        history_h=train_ds.history_h, mom_hidden=16).to(L.DEVICE)
+                                        history_h=train_ds.history_h, mom_hidden=16,
+                                        gate_head="gate_head.weight" in ckpt["model_state"]).to(L.DEVICE)
     else:
         model = L.RelaxationMoEClassifier(in_dim=in_dim, hidden=64, depth=4, dropout=0.0, tau_floor=L.TAU_FLOOR,
                                            dt=L.DT, history_h=train_ds.history_h, mom_hidden=16).to(L.DEVICE)
-    ckpt = torch.load(CKPT_DIR / ckpt_name / "best.pt", map_location=L.DEVICE, weights_only=False)
     model.load_state_dict(ckpt["model_state"]); model.eval()
     norm = dict(mean=train_ds.mean, std=train_ds.std, rld_mean=train_ds.rld_mean, rld_std=train_ds.rld_std,
                 tdps_mean=train_ds.tdps_mean, tdps_std=train_ds.tdps_std,
@@ -242,7 +254,35 @@ def load_band_model_for_rollout(band_name, ckpt_name=None, cross_cols=None):
     return model, norm
 
 
+# [2026-11-23] The under-ice ocean-temperature bound, mirroring MLSeaIceV4's tos_fill_* options,
+# which took these same values as their DEFAULT on this date. Under ice the reanalysis defines no
+# ocean temperature and the training cache holds the constant below at every percentile, so on that
+# subpopulation the column has zero variance and the fitted response to it is arbitrary; the host
+# feeds a live field above it, which is pure extrapolation. Without this the offline replay and the
+# shipped component show the network DIFFERENT tos in exactly the regime where the bound bites, and
+# an offline number stops describing what runs online.
+#
+# Set TOS_FILL_WIDTH = 0.0 to reproduce a replay made before this date.
+TOS_FILL_VALUE = 271.46
+TOS_FILL_CENTER = 0.30
+TOS_FILL_WIDTH = 0.0   # opt-in: see the 2026-11-23 TEST-set reversal in ml_seaice_v4.jl
+
+
+def apply_tos_fill(sic_v, tos_v):
+    """Blend the fill bound into tos, weighted by sigmoid((sic - centre) / width).
+
+    This is the component's arithmetic, in the same order: the bound is applied to the RAW tos,
+    before any normalisation, so it reaches the indicator form as well as the standardised column.
+    """
+    if not TOS_FILL_WIDTH > 0:
+        return tos_v
+    w = 1.0 / (1.0 + np.exp(-(sic_v.astype(np.float32) - np.float32(TOS_FILL_CENTER))
+                            / np.float32(TOS_FILL_WIDTH)))
+    return ((1.0 - w) * tos_v + w * np.minimum(tos_v, np.float32(TOS_FILL_VALUE))).astype(np.float32)
+
+
 def build_rollout_inputs(sic_v, tos_v, rsds_v, rls_v, wind_v, tas_v, sin_v, cos_v, rld_v, tdps_v, cross_v, norm):
+    tos_v = apply_tos_fill(sic_v, tos_v)
     if norm.get("cross_cols") is not None:
         cross_v = cross_v[:, norm["cross_cols"]]
     X_raw = np.stack([sic_v, tos_v, rsds_v, rls_v, wind_v, tas_v, sin_v, cos_v, rld_v, tdps_v], axis=1).astype(np.float32)

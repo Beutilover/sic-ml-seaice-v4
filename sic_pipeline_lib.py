@@ -13,6 +13,8 @@ trailing column, own separate normalization stats" pattern already used for tdps
 project -- existing 8-column (no rld) caches/checkpoints are completely unaffected.
 """
 from pathlib import Path
+import math
+import os
 import random
 import time
 
@@ -21,6 +23,34 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from torch.utils.data import Dataset, DataLoader
+
+
+# [2026-11-25] Input statistics are accumulated in float64.
+#
+# These are the statistics the bands are TRAINED with and the ones the exporters write into
+# norm_mean.bin / norm_std.bin, so they are also the statistics the coupled model deploys with.
+# They used to be reduced over a float32 array. numpy's two-pass algorithm is stable in the
+# ordinary case and every column was right to 0.02% -- except the ocean temperature under ice,
+# which is nearly constant: at the row counts used here its standard deviation came out 1.27x
+# too large for the shipped unified mid band, 1.95x for the southern mid cache, 47x for the
+# northern high cache and 18x for the one-degree union, and the error grows with row count.
+# Only the accumulation order changes; the data do not, and the stored dtype does not.
+#
+# The shipped checkpoints were fitted with the old reduction, so set STABLE_STATS = False (or
+# SIC_LEGACY_STATS=1 in the environment) to reproduce them bit-for-bit.
+STABLE_STATS = os.environ.get("SIC_LEGACY_STATS", "") == ""
+
+
+def _stats64(A, axis=None):
+    """Mean and standard deviation accumulated in float64, returned as float32."""
+    A = np.asarray(A)
+    if STABLE_STATS:
+        A = A.astype(np.float64)
+    mean = A.mean(axis=axis)
+    std = np.maximum(A.std(axis=axis), 1e-6)
+    if axis is None:
+        return float(mean), float(std)
+    return mean.astype(np.float32), std.astype(np.float32)
 
 DEVICE = torch.device("mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu"))
 
@@ -142,8 +172,17 @@ class RelaxationRolloutMultiHistDataset(Dataset):
             X_future_raw, sic_hist_raw = X_future_raw[indices], sic_hist_raw[indices]
 
         self.base_target_stats = (float(cache["y_mean"]), float(cache["y_std"]))
-        self.mean = cache["mean"].astype(np.float32)
-        self.std = cache["std"].astype(np.float32)
+        # [2026-11-25] This path takes the statistics the CACHE FILE carries, which for every cache
+        # built before stable_std were reduced over a float32 array -- the northern high band's tos
+        # standard deviation is 47x too large there. Recompute them from the cache's own X instead,
+        # in float64, which is what a rebuilt cache would hold. It is deliberately the FULL array
+        # and not the `indices` subset above, so a subset still carries the whole cache's statistics
+        # exactly as the stored ones did. `std_float64` is present on caches built after the fix.
+        if STABLE_STATS:
+            self.mean, self.std = _stats64(cache["X"][:, :6], axis=0)
+        else:
+            self.mean = cache["mean"].astype(np.float32)
+            self.std = cache["std"].astype(np.float32)
         # [2026-09-24] override_stats may now also carry "mean"/"std" (the 6 base physical columns)
         # and "base_target_stats", matching what PooledRelaxationDataset has always accepted. Needed
         # because those must be applied BEFORE build_feature_matrix_from_raw runs below -- assigning
@@ -273,8 +312,7 @@ class RelaxationRolloutMultiHistCrossDataset(RelaxationRolloutMultiHistDataset):
             self.cross_mean = override_cross["mean"]
             self.cross_std = override_cross["std"]
         else:
-            self.cross_mean = cross_raw.mean(axis=0).astype(np.float32)
-            self.cross_std = np.maximum(cross_raw.std(axis=0), 1e-6).astype(np.float32)
+            self.cross_mean, self.cross_std = _stats64(cross_raw, axis=0)
         cross_norm = ((cross_raw - self.cross_mean) / self.cross_std).astype(np.float32)
         if self.use_cross:
             self.X = np.concatenate([self.X, cross_norm], axis=1).astype(np.float32)
@@ -321,15 +359,16 @@ def make_loaders(train_cache_path, val_cache_path, feature_set="all", normalize_
     # statistics while everything downstream -- the model, the penalty perturbations, the
     # un-normalization in `collect_predictions` -- assumed TRAIN's. Measured on the high band: at
     # 2 degrees the two caches agree closely enough that the val objective moves by 0.0001 and val
-    # CORR by 0.001, but at 1 degree the caches' tos statistics differ by a factor of 22, which
-    # pushed that column to +/-3.56 on val where training never saw it past +/-1.22 and cost 0.14
-    # of val CORR outright. `val_stats_after=True` reproduces the earlier behaviour for a
-    # like-for-like comparison against a number recorded before this fix.
+    # CORR by 0.001, but at 1 degree the caches' tos statistics differ by a factor of 22 (train sd
+    # 10.375, val sd 0.469, means 10.9 K apart, both corrupted by the float32 variance cancellation
+    # in the cache builder), which pushed that column to +/-3.56 on val where training never saw it
+    # past +/-1.22 and cost 0.14 of val CORR outright. `val_stats_after=True` reproduces the earlier
+    # behaviour for a like-for-like comparison against a number recorded before this fix.
     if not val_stats_after:
         override_stats["mean"] = train_ds.mean
         override_stats["std"] = train_ds.std
     val_ds = RelaxationRolloutMultiHistCrossShiftedForcingNoTosDataset(val_cache_path, feature_set=feature_set, normalize_phys=normalize_phys, use_cross=use_cross, cross_cols=cross_cols, override_stats=override_stats, override_cross=override_cross)
-    # val must also use TRAIN mean/std (not its own) -- production convention (see project memory)
+    # val must also use TRAIN mean/std (not its own) -- production convention
     val_ds.mean = train_ds.mean; val_ds.std = train_ds.std
     # ...and the same must hold for the TARGET normalization (2026-09-18 fix). Previously only the
     # input stats above were overridden, so val's `y` stayed normalized by the VAL cache's own
@@ -408,21 +447,20 @@ class PooledRelaxationDataset(Dataset):
             self.rld_mean = override_stats["rld_mean"]; self.rld_std = override_stats["rld_std"]
             self.tdps_mean = override_stats["tdps_mean"]; self.tdps_std = override_stats["tdps_std"]
         else:
-            self.mean = X_raw[:, :6].mean(axis=0).astype(np.float32)
-            self.std = np.maximum(X_raw[:, :6].std(axis=0), 1e-6).astype(np.float32)
-            self.base_target_stats = (float(y_phys.mean()), float(max(y_phys.std(), 1e-6)))
+            self.mean, self.std = _stats64(X_raw[:, :6], axis=0)
+            self.base_target_stats = _stats64(y_phys)
             self.radsum_mean = self.radsum_std = None
             if "radsum" in feats:
                 radsum_all = (X_raw[:, 2] + X_raw[:, 3]).astype(np.float32)
-                self.radsum_mean = float(radsum_all.mean()); self.radsum_std = float(max(radsum_all.std(), 1e-6))
+                self.radsum_mean, self.radsum_std = _stats64(radsum_all)
             self.rld_mean = self.rld_std = None
             if "rld" in feats and has_rld:
                 rld_all = X_raw[:, 8].astype(np.float32)
-                self.rld_mean = float(rld_all.mean()); self.rld_std = float(max(rld_all.std(), 1e-6))
+                self.rld_mean, self.rld_std = _stats64(rld_all)
             self.tdps_mean = self.tdps_std = None
             if "tdps" in feats and has_tdps:
                 tdps_shifted = X_future_raw[:, 0, tdps_col].astype(np.float32)
-                self.tdps_mean = float(tdps_shifted.mean()); self.tdps_std = float(max(tdps_shifted.std(), 1e-6))
+                self.tdps_mean, self.tdps_std = _stats64(tdps_shifted)
 
         self.X, self.feature_names = build_feature_matrix_from_raw(
             X_raw, feature_set=feature_set, normalize_phys=normalize_phys,
@@ -431,8 +469,7 @@ class PooledRelaxationDataset(Dataset):
         )
 
         if override_cross is None:
-            self.cross_mean = cross_raw.mean(axis=0).astype(np.float32)
-            self.cross_std = np.maximum(cross_raw.std(axis=0), 1e-6).astype(np.float32)
+            self.cross_mean, self.cross_std = _stats64(cross_raw, axis=0)
         else:
             self.cross_mean = override_cross["mean"]; self.cross_std = override_cross["std"]
         self.use_cross = bool(use_cross)
@@ -587,8 +624,114 @@ def state_contraction_penalty(model, x, tos_raw, sic_col, sic_mean, sic_std, his
     return (torch.relu(dy) ** 2).mean(), float((dy > 0.0).float().mean().item())
 
 
+def pooled_tos_ceiling(sic_raw, tos_raw, edges=None, targets=None):
+    """The per-concentration upper edge of the training set's ocean temperature.
+
+    With `targets` (the raw five-day tendency of each sample) the table is the warmest water at
+    which GROWTH was ever observed in that concentration bin, which is the quantity a constraint on
+    the tendency has to be stated against. Without it the table is the warmest water that appears at
+    all, which is a far looser thing and, in a cache that keeps the open-ocean zero-ice points,
+    useless: the lowest bin's edge is then +17.6 C because ice-free water that stays ice-free is
+    part of the band, and no constraint built on it can fire anywhere the model is actually used.
+
+    This is the same construction the coupled component's TOS_CEIL_* tables use -- the per-SIC-bin
+    maximum tos over the training years, made monotone non-increasing in SIC -- but computed from
+    whichever cache is actually being trained on, and POOLED over the hemispheres, because the band
+    is pooled and carries no hemisphere input. Pooling takes the looser of the two edges, so the
+    constraint built on it can never contradict either hemisphere's own data.
+
+    Bins with no samples inherit the previous bin's value, so the table is defined on all of [0, 1]
+    even for a band that only occupies a slice of it.
+    """
+    edges = np.asarray(TOS_CEIL_EDGES if edges is None else edges, dtype=np.float64)
+    vals = np.full(len(edges), -np.inf)
+    k = np.searchsorted(edges, np.asarray(sic_raw, dtype=np.float64), side="right")
+    np.clip(k, 0, len(edges) - 1, out=k)
+    grew = None if targets is None else (np.asarray(targets) > 0.0)
+    for i in range(len(edges)):
+        m = k == i
+        if grew is not None:
+            m = m & grew
+        if m.any():
+            vals[i] = float(np.asarray(tos_raw)[m].max())
+    # A band occupies a slice of [0, 1], so the bins outside it are empty. Fill each from the
+    # nearest bin that does have samples, in both directions: the table has to be defined
+    # everywhere because the penalty indexes it by the sample's own concentration, and a band's
+    # own samples all land inside its slice anyway.
+    seen = -np.inf
+    for i in range(len(vals) - 1, -1, -1):
+        if np.isfinite(vals[i]):
+            seen = vals[i]
+        elif np.isfinite(seen):
+            vals[i] = seen
+    seen = -np.inf
+    for i in range(len(vals)):
+        if np.isfinite(vals[i]):
+            seen = vals[i]
+        elif np.isfinite(seen):
+            vals[i] = seen
+    for i in range(1, len(vals)):                 # monotone non-increasing in SIC
+        vals[i] = min(vals[i], vals[i - 1])
+    if not np.all(np.isfinite(vals)):
+        raise ValueError("tos ceiling has empty bins and no sample to fill them from")
+    return vals
+
+
+TOS_CEIL_EDGES = [0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50,
+                  0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 1.01]
+
+
+def warm_ocean_penalty(model, x, sic_raw, sic_hist, tos_col, tos_mean, tos_std,
+                       ceil_edges, ceil_vals, margin=0.25, span=12.0):
+    """Water warmer than the training set ever was at this concentration must not grow ice.
+
+    The coupled run that motivated this is the record: with the latitude limit lifted, the band ran
+    over water the training set never contained -- up to +13 C in the Southern Ocean against a
+    training maximum of +2.9 C -- and made a continuous veil of low-concentration ice there. The
+    input-side clamp that had been hiding this (the component's tos ceiling) turned out not to be
+    the cause: bounding how far it may clamp left the veil in place and slightly stronger, and cost
+    the host its stability in the second year. The response to warm water is simply not in the
+    learned function, because no training sample reaches that far, so it has to be asked for.
+
+    The constraint is on the SIGN only. It says nothing about how much ice warm water should
+    destroy, which the data cannot settle either; it says the tendency may not be positive there.
+
+    Synthetic points are not optional here and their range is not a tuning knob: the whole defect
+    lives outside the data, so a penalty evaluated on real points would be identically zero. Each
+    sample keeps its own forcing, concentration and history and only the ocean column moves, which
+    is what makes the constraint a statement about tos and not about the regime as a whole.
+    """
+    b = x.shape[0]
+    onehot = torch.zeros(x.shape[1], device=x.device)
+    onehot[tos_col] = 1.0
+    edges = torch.as_tensor(ceil_edges, dtype=sic_raw.dtype, device=x.device)
+    vals = torch.as_tensor(ceil_vals, dtype=x.dtype, device=x.device)
+    k = torch.searchsorted(edges, sic_raw.detach().contiguous(), right=True).clamp(max=len(vals) - 1)
+    t = vals[k] + margin + span * torch.rand(b, device=x.device, dtype=x.dtype)
+    tn = ((t - tos_mean) / max(float(tos_std), 1e-6)).unsqueeze(-1)
+    xs = x.detach() * (1.0 - onehot) + tn * onehot
+    tend, _, _, _ = model(xs, sic_raw, t, sic_hist)
+    return (torch.relu(tend) ** 2).mean(), float((tend > 0.0).float().mean().item())
+
+
 class ChangeGateClassifier(nn.Module):
-    def __init__(self, in_dim, hidden=64, depth=4, tau_floor=1.0, dt=1.0, history_h=3, mom_hidden=16):
+    """The low band. `gate_head` adds a learned soft gate on the increment.
+
+    Without it, p_changed does double duty: it weights the increment here and is also the statistic
+    the online component thresholds, and that threshold is a number the component has to carry.
+    With it, a dedicated unit decides whether a point moves at all, its threshold and sharpness are
+    trained, and both are folded into the unit's own weights when the band is exported --
+
+        sigmoid((w_g . h + b_g - tau) / width)  ==  sigmoid(h . (w_g/width) + (b_g - tau)/width)
+
+    -- so inference evaluates a bare sigmoid of one linear unit and carries no gate parameter at
+    all. The fold is exact: the unit feeds nothing but the gate, so rescaling it cannot touch the
+    increment's magnitude. Default off, so every existing checkpoint still loads and every script
+    that does not ask for it is unchanged.
+    """
+
+    def __init__(self, in_dim, hidden=64, depth=4, tau_floor=1.0, dt=1.0, history_h=3, mom_hidden=16,
+                 gate_head=False, gate_width_floor=0.05):
         super().__init__()
         layers = []
         d = int(in_dim)
@@ -602,6 +745,12 @@ class ChangeGateClassifier(nn.Module):
         self.changed_head = nn.Linear(combined_dim, 1)
         self.tau_changed_param = nn.Parameter(torch.zeros(1))
         self.tau_floor = float(tau_floor); self.dt = float(dt); self.history_h = int(history_h)
+        self.has_gate_head = bool(gate_head)
+        self.gate_width_floor = float(gate_width_floor)
+        if self.has_gate_head:
+            self.gate_head = nn.Linear(combined_dim, 1)
+            self.gate_tau = nn.Parameter(torch.zeros(1))
+            self.gate_width_param = nn.Parameter(torch.zeros(1))
 
     def forward(self, x, sic_raw, tos_raw, sic_hist):
         h = self.backbone(x)
@@ -617,7 +766,31 @@ class ChangeGateClassifier(nn.Module):
         decay = torch.exp(-self.dt / tau_changed)
         tendency_changed = (sic_eq_changed - sic_raw) * (1.0 - decay)
         tendency = p_changed * tendency_changed
+        if self.has_gate_head:
+            tendency = self.gate(combined) * tendency
         return tendency, None, None, class_logits
+
+    def gate(self, combined):
+        """The soft gate, in the form that is trained. After `fold_gate_head_()` tau is 0 and the
+        width is 1, so this is a bare sigmoid of the unit and the two parameters are gone."""
+        g = self.gate_head(combined).squeeze(-1)
+        width = self.gate_width_floor + F.softplus(self.gate_width_param)
+        return torch.sigmoid((g - self.gate_tau) / width)
+
+    @torch.no_grad()
+    def fold_gate_head_(self):
+        """Absorb tau and the width into the gate unit, in place. Called once before export; after
+        it, `gate` is sigmoid(gate_head(.)) and nothing outside the unit's weights is needed."""
+        if not self.has_gate_head:
+            return self
+        width = float(self.gate_width_floor + F.softplus(self.gate_width_param))
+        tau = float(self.gate_tau)
+        self.gate_head.weight.div_(width)
+        self.gate_head.bias.sub_(tau).div_(width)
+        self.gate_tau.zero_()
+        # softplus(x) = 1 - gate_width_floor  =>  x = log(expm1(1 - floor))
+        self.gate_width_param.fill_(math.log(math.expm1(1.0 - self.gate_width_floor)))
+        return self
 
 
 BAND_SPECS = {

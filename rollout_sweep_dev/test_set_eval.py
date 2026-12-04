@@ -42,7 +42,7 @@ import central_pack_rollout as C
 torch.set_grad_enabled(False)
 # The weight set, from the command line, then SIC_WSET, then the one this repository
 # builds and ml_seaice_v4.jl ships.
-SETS = sys.argv[1:] or [_os.environ.get("SIC_WSET", "wttos")] \
+SETS = sys.argv[1:] or [_os.environ.get("SIC_WSET", "s64wtgh")] \
     if (_os := __import__("os")) else []
 
 # (year, seed year, label, is it the same distribution as training)
@@ -50,13 +50,44 @@ TEST_YEARS = [(1992, 1991, "same distribution", True),
               (1993, 1992, "same distribution", True),
               (2010, 2009, "generalisation", False),
               (2017, 2016, "generalisation", False)]
-# the gate the component actually ships with, from ml_seaice_v4.jl
-GATES = {"north": dict(gate_low_center=0.20, gate_width=0.035,
-                       gate_high_center=0.65, gate_width_high=0.05),
-         "south": dict(gate_low_center=0.02, gate_width=0.025, gate_high_center=None)}
-# deliberately not overridable from the command line or the environment; see the docstring
-assert GATES["north"]["gate_low_center"] == 0.20 and GATES["south"]["gate_low_center"] == 0.02, \
-    "the test set is reported at the SHIPPED gate only"
+# The gate each package actually SHIPS with, read off that package's own sweep, because the gate
+# belongs to the weight set and is re-swept whenever the weights change. A single global gate was
+# wrong: it held the lapmtas pair while a later set shipped a different one, so the test set was
+# reporting a configuration nothing runs. The southern pair is listed for completeness even though
+# this battery takes one hemisphere's gate at a time.
+#
+# Still deliberately NOT overridable from the command line or the environment: adding a package here
+# is an edit to this file, which is what the docstring asks for. The test set reports, it does not
+# select.
+SHIPPED = {
+    # the SHIPPED set, 2026-11-28. Both gates re-swept for it and NOT inherited: north
+    # (0.14, 0.055, 0.93, 0.03) at TRAIN CORR 0.97681, south (0.16, 0.115) at 0.95025. The southern
+    # pair moves a long way from s64wt's (0.01, 0.005) because this low band carries its own trained
+    # gate unit, so the external blend no longer stands in for one.
+    "s64wtgh": {"north": dict(gate_low_center=0.14, gate_width=0.055,
+                              gate_high_center=0.93, gate_width_high=0.03),
+                "south": dict(gate_low_center=0.16, gate_width=0.115, gate_high_center=None)},
+    # the set s64wtgh replaced. Both its gates were re-swept too, and both came out at its
+    # predecessor's values, which the sweep established rather than assumed: north returned
+    # (0.19, 0.05, 0.93, 0.03) at TRAIN CORR 0.97377 while (0.19, 0.05, 0.94, 0.035) scores 0.97378
+    # on the same objective, so the surface is a flat ridge and the higher-scoring pair is taken;
+    # south returned (0.01, 0.005) with both neighbours lower.
+    "s64wt": {"north": dict(gate_low_center=0.19, gate_width=0.05,
+                            gate_high_center=0.94, gate_width_high=0.035),
+              "south": dict(gate_low_center=0.01, gate_width=0.005, gate_high_center=None)},
+    # the set s64wt replaced: the same bands, but its mid band was distilled from a teacher that
+    # carried no coherent-warming penalty. Kept so a result recorded against it can be reproduced.
+    "s64notos": {"north": dict(gate_low_center=0.19, gate_width=0.05,
+                               gate_high_center=0.94, gate_width_high=0.035),
+                 "south": dict(gate_low_center=0.01, gate_width=0.005, gate_high_center=None)},
+    "wttos": {"north": dict(gate_low_center=0.21, gate_width=0.02,
+                            gate_high_center=0.65, gate_width_high=0.05),
+              "south": dict(gate_low_center=0.04, gate_width=0.005, gate_high_center=None)},
+    "hw2curvtanh100lapmtas": {"north": dict(gate_low_center=0.20, gate_width=0.035,
+                                            gate_high_center=0.65, gate_width_high=0.05),
+                              "south": dict(gate_low_center=0.02, gate_width=0.025,
+                                            gate_high_center=None)},
+}
 # [2026-10-16] the low band's change-gate deadband. 0.75 was selected on the TRAINING years alone,
 # where two independent stages both put the optimum there and both neighbours are worse, so it is an
 # interior optimum rather than a search boundary. Written in rather than passed, for the same reason
@@ -66,6 +97,10 @@ DEADBAND = float(_os.environ.get("DEADBAND", "0.0")) if (_os := __import__("os")
 _orig = R.build_blocked_fields_2deg
 rows = {}
 for name in SETS:
+    if name not in SHIPPED:
+        raise KeyError(f"{name!r} has no shipped gate recorded in SHIPPED; add it from that "
+                       f"package's own sweep rather than reusing another package's gate")
+    GATES = SHIPPED[name]
     spec = C.SETS[name]
     lm, mid, hi = ((spec[0], spec[1], spec[2]) if len(spec) == 4 else (spec[0], None, spec[1]))
     cross = C.cross_for(lm, mid, hi)

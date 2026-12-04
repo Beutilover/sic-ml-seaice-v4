@@ -11,7 +11,7 @@
 # and MLSeaIceV4.initialize! refuses to run on a mismatch.
 
 @testset "MLSeaIceV4 curvature declaration" begin
-    spectral_grid = SpectralGrid(trunc=31, nlayers=8)
+    spectral_grid = SpectralGrid(truncation=32, nlayers=8)
 
     @testset "shipped defaults agree with their own weights" begin
         sea_ice = MLSeaIceV4(spectral_grid)

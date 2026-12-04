@@ -20,7 +20,7 @@
 # This test replaced a standalone version that carried its own copies of the kernels. Once the
 # kernels moved into the package those copies became a second implementation to keep in step with
 # the first, which is the exact failure mode that has cost this project twice.
-using SpeedyWeather, Test, Dates, Printf, Statistics
+using SpeedyWeather, Test, Dates, Printf, Statistics, KernelAbstractions
 using SpeedyWeather: on_architecture, get_prognostic_step
 
 # Standalone: pick a backend. Wrapped in a function, as test/GPU/runtests.jl does, because a
@@ -47,7 +47,20 @@ function _load_gpu_backend()
         catch
         end
     end
-    backend === nothing && error("no GPU backend available (CUDA, AMDGPU or Metal)")
+    # [2026-11-26] JLArrays last. It is a pure-Julia reference GPU array: a real device
+    # architecture with real device arrays and, crucially, the same scalar-indexing prohibition, so
+    # it answers claim 2 -- the one that catches the failure that actually stops this component
+    # running next to a parallel model -- on a machine with no GPU at all. It answers nothing about
+    # speed and it is far too slow to carry the dynamical core, so claim 3 skips on it.
+    if backend === nothing
+        try
+            @eval using JLArrays
+            backend = :JLArrays
+        catch
+        end
+    end
+    backend === nothing &&
+        error("no GPU backend available (CUDA, AMDGPU, Metal, or JLArrays for a device-free check)")
     return backend
 end
 
@@ -55,20 +68,45 @@ if !@isdefined(gpu_backend)
     gpu_backend = _load_gpu_backend()
 end
 
-# CUDA, AMDGPU and Metal all re-export GPUArraysCore's `allowscalar`, so go through the backend
-# module that is actually loaded rather than taking a direct dependency on GPUArraysCore (it is
-# only an indirect one here, and `import` of it fails from this project).
+# CUDA, AMDGPU, Metal and JLArrays all re-export GPUArraysCore's `allowscalar`, so go through the
+# backend module that is actually loaded rather than taking a direct dependency on GPUArraysCore (it
+# is only an indirect one here, and `import` of it fails from this project).
 allowscalar!(flag::Bool) = getfield(Main, gpu_backend).allowscalar(flag)
 
+# The device architecture under test. `SpeedyWeather.GPU()` picks the backend KernelAbstractions
+# reports for the loaded package, which is right for CUDA, AMDGPU and Metal; JLArrays has to be
+# named, because it is not what a bare `GPU()` would choose.
+const GPU_ARCH = gpu_backend === :JLArrays ?
+    SpeedyWeather.GPU(getfield(Main, :JLArrays).JLBackend()) : SpeedyWeather.GPU()
+
+# JLArrays declares `JLBackend <: KernelAbstractions.GPU` but defines no
+# `KernelAbstractions.synchronize` for it, while the component synchronises between its launches --
+# correctly, since on a real device the next launch reads what the previous one wrote. The reference
+# backend runs its kernels synchronously, so for it the call is a genuine no-op, and the missing
+# method is the backend's gap rather than the component's. Supplied here, and only here, so the
+# device path can be exercised at all on a machine with no GPU.
+if gpu_backend === :JLArrays
+    KernelAbstractions.synchronize(::JLArrays.JLBackend) = nothing
+end
+
+# [2026-11-26] v0.25.0 gives a dynamic ocean its own time stepper, so the sea surface temperature is
+# declared with a STEP dimension and a bare read of the field is the whole stepped array rather than
+# the step the run is on. The component goes through this same accessor; a test that did not would
+# compare, and hand the kernels, the wrong step -- silently, since the shapes still broadcast.
+ocean_sst(vars, model, sea_ice) =
+    SpeedyWeather.get_prognostic_step(vars.prognostic.ocean.sea_surface_temperature,
+                                      SpeedyWeather.time_stepper(model.time_stepping, :ocean),
+                                      sea_ice)
+
 const SEAICE_WEIGHTS = joinpath(@__DIR__, "..", "..", "src", "parameterizations")
-const SEAICE_SET = "ml_seaice_weights_v4_lapmtas"
+const SEAICE_SET = "ml_seaice_weights_v4_s64wtgh"   # the shipped package
 
 seaice_weights_available() =
     isdir(joinpath(SEAICE_WEIGHTS, "$(SEAICE_SET)_unified_mid")) &&
     isfile(joinpath(SEAICE_WEIGHTS, "ml_seaice_weights", "initial_sic_t31.bin"))
 
 function build_seaice_sim(; arch = SpeedyWeather.CPU(), kwargs...)
-    spectral_grid = SpectralGrid(trunc = 31, nlayers = 15, Grid = FullGaussianGrid,
+    spectral_grid = SpectralGrid(truncation = 32, nlayers = 15, Grid = FullGaussianGrid,
                                  architecture = arch)
     sea_ice = MLSeaIceV4(spectral_grid;
         initial_sic_path = joinpath(SEAICE_WEIGHTS, "ml_seaice_weights", "initial_sic_t31.bin"),
@@ -95,7 +133,7 @@ else
         configs = (
             serial = (;),
             cpu_kernel = (kernel_sweep = true,),
-            gpu_kernel = (kernel_sweep = true, kernel_architecture = SpeedyWeather.GPU()),
+            gpu_kernel = (kernel_sweep = true, kernel_architecture = GPU_ARCH),
         )
         cfg_names = keys(configs)
         measured = map(cfg_names) do name
@@ -114,7 +152,7 @@ else
             @printf("  %-11s first update %7.2f ms (incl. compile)   sic_sum %.9f\n", name,
                     1000 * update_seconds, sum(Float64.(Array(ocean.sea_ice_concentration))))
             return (sic = copy(Array(ocean.sea_ice_concentration)),
-                    sst = copy(Array(ocean.sea_surface_temperature)),
+                    sst = copy(Array(ocean_sst(simulation.variables, simulation.model, sea_ice))),
                     cost = update_seconds)
         end
         results = NamedTuple{cfg_names}(measured)
@@ -144,20 +182,20 @@ else
     @testset "MLSeaIceV4 next to a resident (parallel) model" begin
         simulation, sea_ice = build_seaice_sim(; flat_forward = true, cross_from_snapshot = true,
                                                kernel_sweep = true,
-                                               kernel_architecture = SpeedyWeather.GPU())
+                                               kernel_architecture = GPU_ARCH)
         run!(simulation, period = Day(6))        # one update, to fill the carried state
         vars = simulation.variables
         model = simulation.model
         npoints = length(vars.prognostic.ocean.sea_ice_concentration)
 
-        gpu = SpeedyWeather.GPU()
+        gpu = GPU_ARCH
         dev(x) = SpeedyWeather.on_architecture(gpu, Array(x))
         # a buffer set that believes the fields are resident, which is what a GPU model gives
         B = SpeedyWeather.ml_seaice_kernel_buffers(sea_ice, gpu, gpu, npoints)
         @test B.resident
 
         sic = dev(vars.prognostic.ocean.sea_ice_concentration)
-        sst = dev(vars.prognostic.ocean.sea_surface_temperature)
+        sst = dev(ocean_sst(vars, model, sea_ice))
         land = dev(model.land_sea_mask.land_fraction)
         rsds = dev(vars.parameterizations.surface_shortwave_down)
         rld = dev(vars.parameterizations.surface_longwave_down)
@@ -205,9 +243,16 @@ else
     # Skipped, with the reason printed, on a backend that cannot run SpeedyWeather's dynamical core
     # (Metal: Base `sind(::Float32)` goes through a Float64 intermediate). That is a property of the
     # backend, not of this component, and the testset above covers what can be covered there.
-    gpu_model_ok = try
-        sg = SpectralGrid(trunc = 31, nlayers = 15, Grid = FullGaussianGrid,
-                          architecture = SpeedyWeather.GPU())
+    gpu_model_ok = gpu_backend === :JLArrays ? begin
+        @info "MLSeaIceV4 end-to-end: skipped on JLArrays. It is a correctness backend, not a " *
+              "performance one -- a pure-Julia array emulating a device -- so it can carry the " *
+              "component's six kernels but not six days of the dynamical core. The two testsets " *
+              "above are what it is here for, and claim 2 among them is the one that catches the " *
+              "scalar indexing that stops this component beside a parallel model."
+        false
+    end : try
+        sg = SpectralGrid(truncation = 32, nlayers = 15, Grid = FullGaussianGrid,
+                          architecture = GPU_ARCH)
         initialize!(PrimitiveWetModel(sg))
         true
     catch e
@@ -219,7 +264,7 @@ else
 
     if gpu_model_ok
         @testset "MLSeaIceV4 follows a model that is itself on the GPU" begin
-            gpu = SpeedyWeather.GPU()
+            gpu = GPU_ARCH
             # NOTHING about the kernel path is passed: it has to follow on its own
             allowscalar!(false)
             simulation, sea_ice = try
@@ -236,7 +281,7 @@ else
             run!(simulation, period = Day(6))                # one 5-day update
             ocean = simulation.variables.prognostic.ocean
             ice = Array(ocean.sea_ice_concentration.data)    # .data: Array(::Field) is the scalar path
-            sst = Array(ocean.sea_surface_temperature.data)
+            sst = Array(ocean_sst(simulation.variables, simulation.model, sea_ice).data)
 
             @test all(isfinite, ice)
             @test all(0 .<= ice .<= 1)                       # still a concentration

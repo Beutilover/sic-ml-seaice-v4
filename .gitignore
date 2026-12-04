@@ -1,0 +1,23 @@
+__pycache__/
+*.pyc
+.DS_Store
+.ipynb_checkpoints/
+
+# data, caches, checkpoints and exported weights are not tracked
+processed/*.nc
+cache_curv_lap/*
+cache_high_wide_curv_lap/*
+checkpoints_hemisphere_unified_rld_tdps/*
+!**/.gitkeep
+# the exported weight packages are built by §9 of the notebook, not tracked. The path
+# follows the tree that ships: SpeedyWeather.jl-main was removed on 2026-11-26 and this
+# line kept naming it, so the packages under the 0.25.0 tree were NOT in fact ignored.
+SpeedyWeather.jl-0.25.0/SpeedyWeather/src/parameterizations/ml_seaice_weights_*/
+report_figures/*.npz
+report_figures/*.png
+# §14 writes GIFs and MP4s here too; only the copies under docs/ are tracked
+report_figures/*.gif
+report_figures/*.mp4
+
+# the README media is tracked; generated output is not
+!docs/*

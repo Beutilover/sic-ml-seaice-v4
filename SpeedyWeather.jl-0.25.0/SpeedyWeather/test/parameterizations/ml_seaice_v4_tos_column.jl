@@ -97,9 +97,33 @@
         end
     end
 
-    # the shipped package, read the way a run reads it: the form travels inside the directory, so
-    # loading it is the only check that the declaration and the weights agree
-    @testset "the shipped wttos package declares the form it was trained on" begin
+    # The SHIPPED package, read the way a run reads it. Its high band DROPS the ocean temperature,
+    # so there is no form to declare and the absence of tos_column.txt is the contract; what can go
+    # wrong silently is the width, so that is what is asserted.
+    @testset "the shipped s64wtgh package drops the column in the high band" begin
+        root = joinpath(pkgdir(SpeedyWeather), "src", "parameterizations")
+        high = joinpath(root, "ml_seaice_weights_v4_s64wtgh_north_high")
+        if isdir(high)
+            @test !isfile(joinpath(high, "tos_column.txt"))
+            w = M.load_ml_weights_v4(high)
+            @test !w.has_tos
+            @test w.tos_form == Int32(0)
+            @test size(w.W[1], 1) == 8           # 5 base, no tos, + 3 cross
+            @test !w.has_tdps
+            # low and mid of the same package keep the affine column and their tdps input
+            for band in ("unified_low", "unified_mid")
+                d = joinpath(root, "ml_seaice_weights_v4_s64wtgh_" * band)
+                isdir(d) || continue
+                ww = band == "unified_low" ? M.load_ml_weights_changegate_v4(d) : M.load_ml_weights_v4(d)
+                @test ww.has_tos
+                @test ww.tos_form == Int32(0)
+                @test size(ww.W[1], 1) == 10     # 6 base + tdps + 3 cross
+            end
+        end
+    end
+
+    # the package it replaced, kept guarded so a tree that still carries it keeps checking it
+    @testset "the earlier wttos package declares the form it was trained on" begin
         root = joinpath(pkgdir(SpeedyWeather), "src", "parameterizations")
         high = joinpath(root, "ml_seaice_weights_v4_wttos_north_high")
         if isdir(high)

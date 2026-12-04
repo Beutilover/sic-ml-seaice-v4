@@ -10,6 +10,15 @@ Supports downward longwave radiation (rld) when available,
 appending it as raw feature column 8 in accordance with the
 input layout defined in sic_pipeline_lib.py.
 
+Input statistics are accumulated in float64 (`stable_std`, on by
+default). A float32 reduction catastrophically cancels on the
+near-constant under-ice ocean temperature column, and the caches
+built before that fix carry a standard deviation for it that is
+too large by factors from 1.06 to 685 depending on the band and
+the grid; the true value is stored beside the cached one either
+way, and any column that disagrees by more than 1% is named when
+the cache is written.
+
 Provides reusable cache-generation utilities for model
 training and validation.
 """
@@ -94,6 +103,13 @@ def build_cache(
     # tanh scale of 0.5 carries over unchanged. The meridional contribution is 12 per cent at 70
     # degrees and 3 per cent at 80, which is what the geometry says it should be.
     curvature_laplacian=False,
+    # [2026-11-25] Reduce the input statistics in float64. The float32 two-dimensional reduction
+    # below catastrophically cancels on a near-constant column: the ocean temperature under ice
+    # came out 1.06x too large for the northern mid band, 1.95x for the southern mid band and 47x
+    # for the northern high band, and the error GROWS with row count (685x at one degree). Every
+    # other column was right to 1%. The accumulation order is the only thing that changes; the
+    # data do not. Set False to reproduce a cache built before this date bit-for-bit.
+    stable_std=True,
     q4_cross=False,
 ):
     files = sorted(Path(f) for f in files)
@@ -573,16 +589,35 @@ def build_cache(
     y_std = np.maximum(y_std, 1e-6)
     y = ((y - y_mean) / y_std).astype(np.float32)
 
-    mean = X[:, :6].mean(axis=0).astype(np.float32)
-    std = X[:, :6].std(axis=0).astype(np.float32)
+    if stable_std:
+        # float64 accumulation, then back to float32 for storage: the stored dtype is unchanged,
+        # only the summation order. See the stable_std argument for what the float32 reduction did.
+        mean = X[:, :6].astype(np.float64).mean(axis=0).astype(np.float32)
+        std = X[:, :6].astype(np.float64).std(axis=0).astype(np.float32)
+    else:
+        mean = X[:, :6].mean(axis=0).astype(np.float32)
+        std = X[:, :6].std(axis=0).astype(np.float32)
     std = np.maximum(std, 1e-6)
+
+    # Keep the defect visible either way: the true value is recomputed in float64 and stored beside
+    # the cached one, and any column the cache disagrees with by more than 1% is named. With
+    # stable_std this prints nothing; without it, it names what the old caches carried.
+    std_float64 = X[:, :6].astype(np.float64).std(axis=0)
+    _ratio = std.astype(np.float64) / np.maximum(std_float64, 1e-12)
+    _bad = np.where(np.abs(_ratio - 1.0) > 0.01)[0]
+    if len(_bad):
+        _names = ["sic", "tos", "rsds", "rls", "wind", "tas"]
+        print("  NOTE float32 variance cancellation in the cached std: " +
+              ", ".join(f"{_names[i]} {std[i]:.6g} vs true {std_float64[i]:.6g} "
+                        f"({_ratio[i]:.2f}x)" for i in _bad))
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
         out_path,
         X=X, y=y, ocean=ocean, X_future=X_future, sic_hist=sic_hist, sic_cross_diff=sic_cross_diff,
-        mean=mean, std=std, y_mean=y_mean, y_std=y_std,
+        mean=mean, std=std, std_float64=std_float64.astype(np.float64),
+        y_mean=y_mean, y_std=y_std,
         hemisphere=np.array(hemisphere), lat_limit=np.array(lat_limit),
         samples_per_day=np.array(-1 if samples_per_day is None else samples_per_day),
         window_days=np.array(window_days), spatial_block=np.array(spatial_block), spatial_sigma=np.array(spatial_sigma),
@@ -596,6 +631,7 @@ def build_cache(
         curvature_tanh_scale=np.array(curvature_tanh_scale),
         curvature_isotropic=np.array(curvature_isotropic),
         curvature_laplacian=np.array(curvature_laplacian),
+        stable_std=np.array(stable_std),
         q4_cross=np.array(q4_cross),
         cross_offset_cells=np.array(cross_offset_cells),
         cross_offset_deg=np.array(cross_offset_cells * spatial_block * 1.0),
