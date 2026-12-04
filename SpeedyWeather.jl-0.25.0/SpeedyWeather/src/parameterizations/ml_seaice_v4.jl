@@ -32,8 +32,11 @@ using .MLSeaIceModelV4: ml_forward_v4, ml_normalize_features_v4, ml_forward_chan
 export MLSeaIceV4
 
 @kwdef mutable struct MLSeaIceV4 <: AbstractSeaIce
-    "Northern latitude threshold (degrees north) for the neural sea-ice branch."
-    lat_limit::Float64 = 60.0
+    "[OPTION] Northern latitude threshold (degrees north) for the neural sea-ice branch. The
+    default 0 hands the WHOLE northern ocean to the closure. A positive value confines it to a cap
+    and leaves the host's own scheme running equatorward of it, which puts a seam straight through
+    the Okhotsk, Bering and Labrador winter ice; that was the default until 2026-12-04."
+    lat_limit::Float64 = 0.0
 
     "Interval between neural sea-ice updates; matches the training target interval."
     update_every::Second = Day(5)
@@ -166,8 +169,10 @@ export MLSeaIceV4
     "Enable the Southern Hemisphere neural sea-ice branch."
     enable_south::Bool = true
 
-    "Absolute Southern latitude threshold (degrees) for the neural sea-ice branch."
-    lat_limit_south::Float64 = 55.0
+    "[OPTION] Absolute Southern latitude threshold (degrees) for the neural sea-ice branch, i.e.
+    the branch runs south of -lat_limit_south. The default 0 is the whole southern ocean; see
+    `lat_limit`."
+    lat_limit_south::Float64 = 0.0
 
     "Centre of the Southern low-to-intermediate SIC blending transition."
     lowsic_gate_center_south::Float32 = 0.16f0
@@ -425,8 +430,14 @@ function initialize!(vars::Variables, sea_ice_model::MLSeaIceV4, model::Primitiv
     # below is a host-side table, so the host copy is the right representation to work from.
     lf_host = Array(land_fraction.data)
     is_arctic = [(latds[ij] >= sea_ice_model.lat_limit) && (lf_host[ij] < 1) for ij in 1:npoints]
+    # `!is_arctic[ij]` keeps the two domains DISJOINT. With both limits at their default 0 a point
+    # at exactly latitude 0 satisfies both tests (-0.0 == 0.0 in Float64), and the northern and
+    # southern blocks below -- the initial-SIC load and the spectral diffusion -- are separate `if`s
+    # that would then both write it. Gaussian grids have no equator ring, but FullClenshawGrid does.
+    # For any configuration with lat_limit > 0 the two caps cannot overlap and this is a no-op.
     is_antarctic = sea_ice_model.enable_south ?
-        [(latds[ij] <= -sea_ice_model.lat_limit_south) && (lf_host[ij] < 1) for ij in 1:npoints] :
+        [(latds[ij] <= -sea_ice_model.lat_limit_south) && (lf_host[ij] < 1) && !is_arctic[ij]
+         for ij in 1:npoints] :
         zeros(Bool, npoints)
 
     rings = grid.rings
