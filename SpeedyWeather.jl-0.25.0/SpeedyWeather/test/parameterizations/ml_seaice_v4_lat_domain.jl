@@ -14,6 +14,11 @@
 # same array -- the initial-SIC load and the spectral diffusion -- and such a point would be written
 # by both. Gaussian grids have no equator ring, FullClenshawGrid does.
 
+# Self-standing: the test files of this component carry their own `using` so that a single file can
+# be run on its own, as the README documents, and not only through the host's `runtests.jl`
+# (which does the same imports before including them -- a repeated `using` is a no-op).
+using SpeedyWeather, Test
+
 @testset "MLSeaIceV4 latitude domain" begin
     @testset "the shipped default is the whole ocean" begin
         sg = SpectralGrid(truncation=31, nlayers=8)

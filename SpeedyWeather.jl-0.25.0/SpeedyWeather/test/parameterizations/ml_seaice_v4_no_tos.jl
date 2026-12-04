@@ -9,6 +9,11 @@
 # A width matching neither is a packaging error and must raise rather than silently feed the network
 # a shifted feature vector -- the failure mode of the 2026-09-29 feature-order bug.
 
+# Self-standing: the test files of this component carry their own `using` so that a single file can
+# be run on its own, as the README documents, and not only through the host's `runtests.jl`
+# (which does the same imports before including them -- a repeated `using` is a no-op).
+using SpeedyWeather, Test
+
 @testset "MLSeaIceV4 without the tos column" begin
     M = SpeedyWeather.MLSeaIceModelV4
 

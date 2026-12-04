@@ -10,6 +10,11 @@
 # The resulting width matches NEITHER layout `_infer_has_tos` can infer, so the form has to be
 # declared in `tos_column.txt` beside the weights. A package without that file is the affine form.
 
+# Self-standing: the test files of this component carry their own `using` so that a single file can
+# be run on its own, as the README documents, and not only through the host's `runtests.jl`
+# (which does the same imports before including them -- a repeated `using` is a no-op).
+using SpeedyWeather, Test
+
 @testset "MLSeaIceV4 tos column form" begin
     M = SpeedyWeather.MLSeaIceModelV4
 

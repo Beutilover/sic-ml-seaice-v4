@@ -13,6 +13,11 @@
 # asserts the two passes agree, so that anything added to one pass and not the other fails
 # here instead of in a three-hour coupled run.
 
+# Self-standing: the test files of this component carry their own `using` so that a single file can
+# be run on its own, as the README documents, and not only through the host's `runtests.jl`
+# (which does the same imports before including them -- a repeated `using` is a no-op).
+using SpeedyWeather, Test
+
 using Random
 
 const ML_V4_WEIGHTS_ROOT = joinpath(dirname(pathof(SpeedyWeather)), "parameterizations")

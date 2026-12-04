@@ -10,6 +10,11 @@
 # Each shipped weight package now carries a curvature.txt declaring the column it was trained on,
 # and MLSeaIceV4.initialize! refuses to run on a mismatch.
 
+# Self-standing: the test files of this component carry their own `using` so that a single file can
+# be run on its own, as the README documents, and not only through the host's `runtests.jl`
+# (which does the same imports before including them -- a repeated `using` is a no-op).
+using SpeedyWeather, Test
+
 @testset "MLSeaIceV4 curvature declaration" begin
     spectral_grid = SpectralGrid(truncation=32, nlayers=8)
 

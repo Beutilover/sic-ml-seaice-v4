@@ -4,6 +4,11 @@
 # where the melting point of the ice and snow SURFACE belongs. The two are 1.8 K apart and ERA5 is
 # above the lower one on most of the summer pack, so the cap was binding in the wrong place.
 
+# Self-standing: the test files of this component carry their own `using` so that a single file can
+# be run on its own, as the README documents, and not only through the host's `runtests.jl`
+# (which does the same imports before including them -- a repeated `using` is a no-op).
+using SpeedyWeather, Test
+
 @testset "Sea ice skin temperature" begin
     spectral_grid = SpectralGrid(truncation = 32, nlayers = 8)
     model = PrimitiveWetModel(spectral_grid)

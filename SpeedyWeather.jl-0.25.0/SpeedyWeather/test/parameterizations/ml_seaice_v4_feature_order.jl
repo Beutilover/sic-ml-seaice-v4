@@ -10,6 +10,11 @@
 # The test does not need the real weights: it builds a tiny MLWeightsV4 whose normalization is the
 # identity, so the returned vector IS the feature order, and asserts tdps sits at position 7.
 
+# Self-standing: the test files of this component carry their own `using` so that a single file can
+# be run on its own, as the README documents, and not only through the host's `runtests.jl`
+# (which does the same imports before including them -- a repeated `using` is a no-op).
+using SpeedyWeather, Test
+
 @testset "MLSeaIceV4 feature order: tdps precedes the cross columns" begin
     ncross = 2
     nin = 6 + 1 + ncross
