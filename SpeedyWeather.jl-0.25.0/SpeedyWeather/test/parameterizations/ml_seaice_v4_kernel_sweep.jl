@@ -5,7 +5,7 @@
 using SpeedyWeather, Test, Dates
 
 const SEAICE_WEIGHTS = joinpath(@__DIR__, "..", "..", "src", "parameterizations")
-const SEAICE_SET = "ml_seaice_weights_v4_s64wtgh"   # the shipped package
+const SEAICE_SET = "ml_seaice_weights_v4_s64wtghw"   # the shipped package
 
 seaice_weights_available() =
     isdir(joinpath(SEAICE_WEIGHTS, "$(SEAICE_SET)_unified_mid")) &&

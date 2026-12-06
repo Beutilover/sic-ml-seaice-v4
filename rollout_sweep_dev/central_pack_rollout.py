@@ -111,8 +111,17 @@ SETS = {
     # `_s64` was applied to the 2026-11-19 recipe rather than to the 2026-11-22 one, so the low
     # band's TRAINED GATE HEAD (11-21) and the mid student's coherent-warming penalty (11-22) were
     # both lost from that line and from everything built on it. Here the low band is the gate-head
-    # checkpoint and the mid student carries `warm100` as well as its teacher's `wt100`, which is
-    # the point of that fix: the two sides agree. The high band is s64wt's own, unchanged.
+    # checkpoint and the mid STUDENT carries `warm100` as well as `mtas100`. The high band is
+    # s64wt's own, unchanged.
+    # [2026-12-04 CORRECTION] the sentence that used to end the paragraph above -- "as well as its
+    # teacher's `wt100`, which is the point of that fix: the two sides agree" -- was WRONG. `wt`
+    # is LAM_TAS, the coherent tas/tdps penalty; `warm` is LAM_WARM, the warm-ocean bound. They are
+    # two different constraints. What agrees across the two stages in THIS set is LAM_TAS only: its
+    # teacher has no warm-ocean penalty and puts 8.77% of synthetic rows drawn above the cache's own
+    # per-SIC tos ceiling into ice GROWTH, against this student's 0.07%. See "s64wtghw" below,
+    # which is this set with that half actually delivered. No shipped result was polluted: the
+    # penalty's support lies strictly off the data distribution and the mask set never covers tos,
+    # so the teacher's violation had no path through distillation.
     # The gate was swept for THIS set and NOT inherited: north (0.14, 0.055, 0.93, 0.03) at TRAIN
     # CORR 0.97681, south (0.16, 0.115) at 0.95025. The southern pair moves a long way from s64wt's
     # (0.01, 0.005) because this low band carries its own gate unit.
@@ -121,6 +130,26 @@ SETS = {
                 "_hw2curvtanh100statemonog0.3_notos_lap",
                 dict(gate_low_center=0.14, gate_width=0.055,
                      gate_high_center=0.93, gate_width_high=0.03)),
+    # [2026-12-04] "s64wtghw": s64wtgh with the warm-ocean bound finally on the mid TEACHER as well
+    # as the student. The 128-wide teacher was retrained with LAM_WARM (notebook §5) and the 64-wide
+    # student re-distilled from THAT teacher; the low and high bands are s64wtgh's own checkpoints,
+    # byte for byte, so only the mid band and therefore the gate can move.
+    #   teacher val 0.056665 -> 0.055755 (BETTER), student val 0.057438 -> 0.057478 (a wash)
+    #   warm bound on synthetic rows above the cache's per-SIC tos ceiling, mean relu(tendency)^2:
+    #     teacher 2.02e-05 -> 6.39e-08 (8.77% -> 0.11% of rows growing ice); student 2.44e-07 ->
+    #     2.21e-07 (0.07% -> 0.07%). The student barely moves BY CONSTRUCTION -- the constraint's
+    #     support is off the data distribution -- so this closes the chain rather than improving fit.
+    # Gate SWEPT for THIS set, TRAIN years only, no incumbent: north (0.13, 0.06, 0.93, 0.025) at
+    # TRAIN CORR 0.97662 / VAL 0.97251, south (0.18, 0.095) at 0.95152 / 0.95405. The north is a
+    # wash against s64wtgh's 0.97681 inside a flat ridge the sweep measures (widths 0.055 and 0.060
+    # tie at 0.97662 here and tied at 0.97664 in s64wtgh's sweep) and the high centre does not move.
+    # Offline TEST all-years CORR 0.96160 north / 0.95328 south, against s64wtgh's 0.96155 /
+    # 0.95326: indistinguishable, ~30x below this project's 0.0015 segment noise.
+    "s64wtghw": ("_hw2curvtanh100zeroprop_lap_gatehead",
+                 "_hw2curvtanh100selfdist1_dist64_l1_wt100_warm100_mtas100_md_warm100_s64_lap",
+                 "_hw2curvtanh100statemonog0.3_notos_lap",
+                 dict(gate_low_center=0.13, gate_width=0.06,
+                      gate_high_center=0.93, gate_width_high=0.025)),
     "s64wt": ("_hw2curvtanh100zeroprop_lap",
               "_hw2curvtanh100selfdist1_dist64_l1_wt100_mtas100_md_s64_lap",
               "_hw2curvtanh100statemonog0.3_notos_lap",

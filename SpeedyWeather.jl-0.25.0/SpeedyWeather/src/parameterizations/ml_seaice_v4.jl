@@ -46,31 +46,32 @@ export MLSeaIceV4
     # and a gate carried over from another package has been measured to cost more than any other
     # single choice here. They move together, and `curvature_laplacian` and `curvature_tanh_scale`
     # move with them too, because they are part of the input column's definition rather than
-    # options over it. [2026-11-28] The package named here is s64wtgh, whose gate is
-    # (0.14, 0.055, 0.93, 0.03) north and (0.16, 0.115) south -- re-swept for it. The SOUTHERN gate
-    # moves a long way from its predecessor s64wt's (0.01, 0.005) because this low band carries its
-    # own trained gate unit, so the external blend no longer has to stand in for one; that is why a
-    # gate may never be inherited across packages even when the two differ in one band.
+    # options over it. [2026-12-06] The package named here is s64wtghw, whose gate is
+    # (0.13, 0.06, 0.93, 0.025) north and (0.18, 0.095) south -- re-swept for it, with no incumbent.
+    # It differs from its predecessor s64wtgh's (0.14, 0.055, 0.93, 0.03) and (0.16, 0.115) although
+    # only the MID band moved, and the northern change sits inside a flat ridge the sweep measures
+    # directly (widths 0.055 and 0.060 score the same); that is why a gate may never be inherited
+    # across packages even when the two differ in one band.
     "Exported weights for the intermediate-SIC model shared by both hemispheres."
-    weights_dir_mid::String = joinpath(@__DIR__, "ml_seaice_weights_v4_s64wtgh_unified_mid")
+    weights_dir_mid::String = joinpath(@__DIR__, "ml_seaice_weights_v4_s64wtghw_unified_mid")
 
     "Exported weights for the Arctic high-SIC model, including its ocean-temperature feature declaration."
-    weights_dir_highsic::String = joinpath(@__DIR__, "ml_seaice_weights_v4_s64wtgh_north_high")
+    weights_dir_highsic::String = joinpath(@__DIR__, "ml_seaice_weights_v4_s64wtghw_north_high")
 
     "Centre of the sigmoid transition between intermediate and high SIC in the Arctic."
     highsic_gate_center::Float32 = 0.93f0
 
     "Width of the Arctic intermediate-to-high SIC blending transition."
-    highsic_gate_width::Float32 = 0.03f0
+    highsic_gate_width::Float32 = 0.025f0
 
     "Exported weights for the low-SIC change-gated model shared by both hemispheres."
-    weights_dir_lowsic::String = joinpath(@__DIR__, "ml_seaice_weights_v4_s64wtgh_unified_low")
+    weights_dir_lowsic::String = joinpath(@__DIR__, "ml_seaice_weights_v4_s64wtghw_unified_low")
 
     "Centre of the Northern low-to-intermediate SIC blending transition."
-    lowsic_gate_center::Float32 = 0.14f0
+    lowsic_gate_center::Float32 = 0.13f0
 
     "Width of the Northern low-to-intermediate SIC blending transition."
-    lowsic_gate_width::Float32 = 0.055f0
+    lowsic_gate_width::Float32 = 0.06f0
 
     "Initial Northern SIC and three previous update states, stored as Float32 binary data."
     initial_sic_path::String = joinpath(@__DIR__, "ml_seaice_weights", "initial_sic.bin")
@@ -175,10 +176,10 @@ export MLSeaIceV4
     lat_limit_south::Float64 = 0.0
 
     "Centre of the Southern low-to-intermediate SIC blending transition."
-    lowsic_gate_center_south::Float32 = 0.16f0
+    lowsic_gate_center_south::Float32 = 0.18f0
 
     "Width of the Southern low-to-intermediate SIC blending transition."
-    lowsic_gate_width_south::Float32 = 0.115f0
+    lowsic_gate_width_south::Float32 = 0.095f0
 
     "Enable the optional Southern spectral Laplacian diffusion pass."
     apply_spectral_diffusion_south::Bool = false

@@ -77,6 +77,10 @@ _WSETS = {"hw2curvtanh100": ("_hw2curvtanh100", "_hw2curvtanh100", None),
           # mid student's coherent-warming penalty restored. Gate swept for it, not inherited.
           "s64wtgh": ("_hw2curvtanh100zeroprop_lap_gatehead", "_hw2curvtanh100statemonog0.3_notos_lap",
                       "_hw2curvtanh100selfdist1_dist64_l1_wt100_mtas100_md_warm100_s64_lap"),
+          # [2026-12-04] s64wtghw: s64wtgh with the WARM-OCEAN bound on the mid teacher as well as
+          # the student. Note this table's order is (low, HIGH, mid), not (low, mid, high).
+          "s64wtghw": ("_hw2curvtanh100zeroprop_lap_gatehead", "_hw2curvtanh100statemonog0.3_notos_lap",
+                       "_hw2curvtanh100selfdist1_dist64_l1_wt100_warm100_mtas100_md_warm100_s64_lap"),
           "s64wt": ("_hw2curvtanh100zeroprop_lap", "_hw2curvtanh100statemonog0.3_notos_lap",
                     "_hw2curvtanh100selfdist1_dist64_l1_wt100_mtas100_md_s64_lap"),
           # the set s64wt replaced. Its mid band is retrained with the input statistics accumulated in

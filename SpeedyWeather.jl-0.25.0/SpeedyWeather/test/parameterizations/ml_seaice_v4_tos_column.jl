@@ -105,9 +105,9 @@ using SpeedyWeather, Test
     # The SHIPPED package, read the way a run reads it. Its high band DROPS the ocean temperature,
     # so there is no form to declare and the absence of tos_column.txt is the contract; what can go
     # wrong silently is the width, so that is what is asserted.
-    @testset "the shipped s64wtgh package drops the column in the high band" begin
+    @testset "the shipped s64wtghw package drops the column in the high band" begin
         root = joinpath(pkgdir(SpeedyWeather), "src", "parameterizations")
-        high = joinpath(root, "ml_seaice_weights_v4_s64wtgh_north_high")
+        high = joinpath(root, "ml_seaice_weights_v4_s64wtghw_north_high")
         if isdir(high)
             @test !isfile(joinpath(high, "tos_column.txt"))
             w = M.load_ml_weights_v4(high)
@@ -117,7 +117,7 @@ using SpeedyWeather, Test
             @test !w.has_tdps
             # low and mid of the same package keep the affine column and their tdps input
             for band in ("unified_low", "unified_mid")
-                d = joinpath(root, "ml_seaice_weights_v4_s64wtgh_" * band)
+                d = joinpath(root, "ml_seaice_weights_v4_s64wtghw_" * band)
                 isdir(d) || continue
                 ww = band == "unified_low" ? M.load_ml_weights_changegate_v4(d) : M.load_ml_weights_v4(d)
                 @test ww.has_tos

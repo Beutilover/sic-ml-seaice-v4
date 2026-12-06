@@ -85,8 +85,8 @@ q = ((W - C) + (E - C))/2 + cos^2(lat) * ((N - C) + (S - C))/2
 
 ## Code and evaluation
 
-- `SIC_v4_lapmtas_selfcontained_executed.ipynb`: saved training/evaluation outputs, figures and physical diagnostics (recommended for reading).
-- `SIC_v4_lapmtas_selfcontained.ipynb`: editable pipeline with expensive stages disabled by default.
+- `SIC_v4_s64wtghw_selfcontained_executed.ipynb`: saved training/evaluation outputs, figures and physical diagnostics (recommended for reading).
+- `SIC_v4_s64wtghw_selfcontained.ipynb`: editable pipeline with expensive stages disabled by default.
 - `sic_pipeline_lib.py`: features, model classes, losses and datasets.
 - `build_cache_v2.py`, `processthedata_updated.py`, `add_tdps_to_processed.py`: ERA5 processing and caches.
 - `rollout_sweep_dev/`: additional offline rollout and forced-column experiments.
@@ -168,9 +168,9 @@ cost of 0.0106 single-step pooled correlation and 0.0045 on the southern test se
 mid band is the same package under this naming, so with `MASK_DISTILL = True` §9 writes
 
 ```
-ml_seaice_weights_v4_s64wtgh_unified_low
-ml_seaice_weights_v4_s64wtgh_unified_mid
-ml_seaice_weights_v4_s64wtgh_north_high
+ml_seaice_weights_v4_s64wtghw_unified_low
+ml_seaice_weights_v4_s64wtghw_unified_mid
+ml_seaice_weights_v4_s64wtghw_north_high
 ```
 
 and `ml_seaice_v4.jl`'s own defaults are those same three directories, which this repository
@@ -179,9 +179,9 @@ three directories spelled out only if you renamed them:
 
 ```julia
 MLSeaIceV4(spectral_grid;
-           weights_dir_lowsic  = joinpath(dir, "ml_seaice_weights_v4_s64wtgh_unified_low"),
-           weights_dir_mid     = joinpath(dir, "ml_seaice_weights_v4_s64wtgh_unified_mid"),
-           weights_dir_highsic = joinpath(dir, "ml_seaice_weights_v4_s64wtgh_north_high"))
+           weights_dir_lowsic  = joinpath(dir, "ml_seaice_weights_v4_s64wtghw_unified_low"),
+           weights_dir_mid     = joinpath(dir, "ml_seaice_weights_v4_s64wtghw_unified_mid"),
+           weights_dir_highsic = joinpath(dir, "ml_seaice_weights_v4_s64wtghw_north_high"))
 ```
 
 §2 prints exactly these three lines, marked `ok`, for the same reason: the name is
@@ -255,9 +255,9 @@ With the file and the exported weights:
 ```julia
 spectral_grid = SpectralGrid(trunc=63, nlayers=8, Grid=FullGaussianGrid)
 sea_ice = MLSeaIceV4(spectral_grid;
-    weights_dir_lowsic  = joinpath(dir, "ml_seaice_weights_v4_s64wtgh_unified_low"),
-    weights_dir_mid     = joinpath(dir, "ml_seaice_weights_v4_s64wtgh_unified_mid"),
-    weights_dir_highsic = joinpath(dir, "ml_seaice_weights_v4_s64wtgh_north_high"),
+    weights_dir_lowsic  = joinpath(dir, "ml_seaice_weights_v4_s64wtghw_unified_low"),
+    weights_dir_mid     = joinpath(dir, "ml_seaice_weights_v4_s64wtghw_unified_mid"),
+    weights_dir_highsic = joinpath(dir, "ml_seaice_weights_v4_s64wtghw_north_high"),
     initial_sic_path       = joinpath(dir, "initial_sic_t63_19890101.bin"),
     initial_sic_path_south = joinpath(dir, "initial_sic_t63_19890101.bin"))
 model = PrimitiveWetModel(spectral_grid; sea_ice=sea_ice)

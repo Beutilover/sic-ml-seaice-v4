@@ -67,6 +67,13 @@ SHIPPED = {
     "s64wtgh": {"north": dict(gate_low_center=0.14, gate_width=0.055,
                               gate_high_center=0.93, gate_width_high=0.03),
                 "south": dict(gate_low_center=0.16, gate_width=0.115, gate_high_center=None)},
+    # [2026-12-04] s64wtghw: s64wtgh with the warm-ocean bound on the mid TEACHER too. Its gate was
+    # swept for it on the TRAIN years with no incumbent: north (0.13, 0.06, 0.93, 0.025) at TRAIN
+    # CORR 0.97662, south (0.18, 0.095) at 0.95152. The north sits on a flat ridge in the low WIDTH
+    # -- 0.055 and 0.060 both score 0.97662 -- so read the small change against s64wtgh as a wash.
+    "s64wtghw": {"north": dict(gate_low_center=0.13, gate_width=0.06,
+                               gate_high_center=0.93, gate_width_high=0.025),
+                 "south": dict(gate_low_center=0.18, gate_width=0.095, gate_high_center=None)},
     # the set s64wtgh replaced. Both its gates were re-swept too, and both came out at its
     # predecessor's values, which the sweep established rather than assumed: north returned
     # (0.19, 0.05, 0.93, 0.03) at TRAIN CORR 0.97377 while (0.19, 0.05, 0.94, 0.035) scores 0.97378
