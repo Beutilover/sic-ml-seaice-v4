@@ -318,6 +318,20 @@ The implementation has been validated with **Julia 1.12.7** and supports single-
 
 GPU integrations currently run without checkpointing. Within the ML sea-ice component, `apply_spectral_diffusion` is supported on the serial path; enabling it with the GPU parallel sweep raises an explicit initialisation error.
 
+#### Starting from a restart
+
+`MLSeaIceV4` names the seawater freezing point `freezing_temperature`, which is the name SpeedyWeather's `SlabOcean` looks for when it caps the initial sea surface temperature at the freezing point. Without that spelling the cap is silently skipped and the run begins on the raw monthly climatology, whose polar values are the reanalysis surface where that surface is ice and so lie well below freezing.
+
+If a run replaces the ocean after initialisation — handing it over from a restart, for example — it must tell the component, because the previous-cycle ocean temperature the bands read is a network input and was filled at startup from the ocean that has just been replaced:
+
+```julia
+simulation = initialize!(model)
+# ...the caller copies a restart's sea surface temperature into simulation.variables...
+n = reseed_ocean_temperature!(sea_ice, simulation.variables)   # returns the cells re-seeded
+```
+
+Only cells the component owns are touched, and a non-finite temperature falls back to the freezing point exactly as initialisation does. Calling it before `initialize!` is an error rather than a silent no-op.
+
 #### Verification tests
 
 ```bash

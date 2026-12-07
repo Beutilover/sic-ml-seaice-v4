@@ -29,7 +29,7 @@ using .MLSeaIceModelV4: ml_forward_v4, ml_normalize_features_v4, ml_forward_chan
     flatten_weights_v4, ml_forward_flat_v4, ml_forward_flat_changegate_v4, ml_normalize_flat_v4!,
     MLWeightsFlatV4CPU, MLWeightsFlatChangeGateV4CPU
 
-export MLSeaIceV4
+export MLSeaIceV4, reseed_ocean_temperature!
 
 @kwdef mutable struct MLSeaIceV4 <: AbstractSeaIce
     "[OPTION] Northern latitude threshold (degrees north) for the neural sea-ice branch. The
@@ -80,7 +80,17 @@ export MLSeaIceV4
     tos_floor::Float64 = 273.15 - 1.8
 
     "Freezing temperature (K) for the thermodynamic fallback."
-    temp_freeze::Float64 = 273.15 - 1.8
+    # [2026-12-07] named `freezing_temperature`, NOT `temp_freeze`, and the name is
+    # load-bearing rather than cosmetic. SlabOcean's initialize! caps the initial sea
+    # surface temperature at the freezing point only
+    # `if hasproperty(model.sea_ice, :freezing_temperature)` (ocean.jl ~341), a duck-typed
+    # lookup by NAME with no error and no log line when it misses. Under the old spelling it
+    # missed, so every run on this component started on the RAW January climatology: below
+    # 271.35 K on 1936 ocean cells at land_fraction < 0.5 (min 240.1 K, mean deficit 20.2 K,
+    # max 31.3 K, 1812 of them northern), where the cap would have put the global ocean mean
+    # at 286.105 K instead of 282.624. The host's own ThermodynamicSeaIce uses this spelling,
+    # so matching it is what makes the cap fire; the value is unchanged.
+    freezing_temperature::Float64 = 273.15 - 1.8
     melt_rate::Float64 = 1.0e-6
     freeze_rate::Float64 = 0.1
 
@@ -138,7 +148,7 @@ export MLSeaIceV4
     concentrated in 10 June to 25 July and peaking at 61% on 5 July -- which is the June-July
     onset window this project had not explained.
 
-    The freezing point used is `temp_freeze`, 273.15 - 1.8 = 271.35, which is already the same
+    The freezing point used is `freezing_temperature`, 273.15 - 1.8 = 271.35, already the same
     number as the flux scheme's `ocean_freezing_temperature`, so this introduces no new constant."""
     under_ice_sst_relax::Float64 = 0.0
 
@@ -601,7 +611,7 @@ function initialize!(vars::Variables, sea_ice_model::MLSeaIceV4, model::Primitiv
                 sea_ice_model.sic_hist3[ij] = clamp(hist3[ij], 0f0, 1f0)
                 sea_ice_model.sic_hist2[ij] = clamp(hist2[ij], 0f0, 1f0)
                 sea_ice_model.sic_hist1[ij] = clamp(hist1[ij], 0f0, 1f0)
-                sea_ice_model.tos_prev_mean[ij] = isfinite(sst_host[ij]) ? Float64(sst_host[ij]) : sea_ice_model.temp_freeze
+                sea_ice_model.tos_prev_mean[ij] = isfinite(sst_host[ij]) ? Float64(sst_host[ij]) : sea_ice_model.freezing_temperature
                 sea_ice_model.initialized[ij] = true
             end
         end
@@ -618,7 +628,7 @@ function initialize!(vars::Variables, sea_ice_model::MLSeaIceV4, model::Primitiv
                 sea_ice_model.sic_hist3[ij] = clamp(hist3_s[ij], 0f0, 1f0)
                 sea_ice_model.sic_hist2[ij] = clamp(hist2_s[ij], 0f0, 1f0)
                 sea_ice_model.sic_hist1[ij] = clamp(hist1_s[ij], 0f0, 1f0)
-                sea_ice_model.tos_prev_mean[ij] = isfinite(sst_host[ij]) ? Float64(sst_host[ij]) : sea_ice_model.temp_freeze
+                sea_ice_model.tos_prev_mean[ij] = isfinite(sst_host[ij]) ? Float64(sst_host[ij]) : sea_ice_model.freezing_temperature
                 sea_ice_model.initialized[ij] = true
             end
         end
@@ -702,6 +712,49 @@ end
 # accumulators, never read by the physics, so they cannot change a result. ML_TIME[3] counts the
 # steps. Printed by the run script, which divides by its own chunk wall time.
 const ML_TIME = zeros(Float64, 3)
+
+"""$(TYPEDSIGNATURES)
+Re-seed the component's previous-cycle ocean temperature from the sea surface temperature the
+variables now hold. Call it after replacing that field outside the component's own initialisation,
+which in practice means after a restart handover.
+
+Why this exists. `tos_prev_mean` is a NETWORK INPUT, not a diagnostic: the bands read the previous
+cycle's ocean temperature, and `initialize!` fills it from whatever sea surface temperature the
+ocean component built at startup. A run that then overwrites that field -- by handing the ocean
+over from a restart, for example -- leaves this array holding the temperature of an ocean that is
+no longer there, and the first cycle is fed a state that does not exist. Nothing errors, and the
+only symptom is a wrong first update.
+
+Only cells the component owns are touched, so a point outside its domain keeps whatever
+`initialize!` left there, and a non-finite temperature falls back to the freezing point exactly as
+initialisation does.
+
+    initialize!(model)                       # the component seeds tos_prev_mean from the climatology
+    copy_the_restart_into!(vars)             # the caller replaces the ocean
+    reseed_ocean_temperature!(sea_ice, vars) # ...and tells the component that it did
+"""
+function reseed_ocean_temperature!(sea_ice_model::MLSeaIceV4, vars::Variables)
+    haskey(vars.prognostic.ocean, :sea_surface_temperature) || return 0
+    isempty(sea_ice_model.tos_prev_mean) &&
+        error("reseed_ocean_temperature!: the component has not been initialised yet; " *
+              "call it AFTER initialize!, not before")
+    sst = Array(get_step(vars.prognostic.ocean.sea_surface_temperature.data))
+    prev = Array(sea_ice_model.tos_prev_mean)
+    init = Array(sea_ice_model.initialized)
+    length(sst) == length(prev) ||
+        error("reseed_ocean_temperature!: $(length(sst)) sea surface temperatures against " *
+              "$(length(prev)) component cells; the grids do not match")
+    n = 0
+    @inbounds for ij in eachindex(init)
+        if init[ij]
+            prev[ij] = isfinite(sst[ij]) ? Float64(sst[ij]) : sea_ice_model.freezing_temperature
+            n += 1
+        end
+    end
+    copyto!(sea_ice_model.tos_prev_mean, prev)
+    return n
+end
+
 
 function timestep!(vars::Variables, sea_ice_model::MLSeaIceV4, model::PrimitiveEquation)
     _t_entry = time_ns()
@@ -1033,7 +1086,7 @@ function timestep!(vars::Variables, sea_ice_model::MLSeaIceV4, model::PrimitiveE
             if sea_ice_model.under_ice_sst_relax > 0 && isfinite(sst[ij])
                 uw = Float32(sea_ice_model.under_ice_sst_width)
                 w_open = 1f0 / (1f0 + exp((sic_next - Float32(sea_ice_model.under_ice_sst_center)) / uw))
-                T_f = Float32(sea_ice_model.temp_freeze)
+                T_f = Float32(sea_ice_model.freezing_temperature)
                 target = T_f + (sst[ij] - T_f) * w_open
                 sst[ij] += Float32(sea_ice_model.under_ice_sst_relax) * (target - sst[ij])
             end
@@ -1130,15 +1183,15 @@ function timestep!(vars::Variables, sea_ice_model::MLSeaIceV4, model::PrimitiveE
             if sea_ice_model.under_ice_sst_relax > 0 && isfinite(sst[ij])
                 uw = Float32(sea_ice_model.under_ice_sst_width)
                 w_open = 1f0 / (1f0 + exp((sic_next_s - Float32(sea_ice_model.under_ice_sst_center)) / uw))
-                T_f = Float32(sea_ice_model.temp_freeze)
+                T_f = Float32(sea_ice_model.freezing_temperature)
                 target = T_f + (sst[ij] - T_f) * w_open
                 sst[ij] += Float32(sea_ice_model.under_ice_sst_relax) * (target - sst[ij])
             end
         elseif land_fraction[ij] < 1 && isfinite(sst[ij])
             sst_mean = Float32(accum_tos[ij] / n)
-            dT = sst_mean - sea_ice_model.temp_freeze
+            dT = sst_mean - sea_ice_model.freezing_temperature
             F = -sea_ice_model.melt_rate * max(dT, 0) - sea_ice_model.freeze_rate / (Δt_days * 86400) * min(dT, 0)
-            sst[ij] = max(sst[ij], sea_ice_model.temp_freeze)
+            sst[ij] = max(sst[ij], sea_ice_model.freezing_temperature)
             ℵ[ij] = clamp(ℵ[ij] + Δt_days * 86400 * F, 0, 1)
         end
     end

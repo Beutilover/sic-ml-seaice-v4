@@ -561,7 +561,7 @@ function ml_seaice_sweep_kernels!(
         sea_ice_model.changegate_threshold > 0f0,
         changegate_p_threshold(sea_ice_model.changegate_calib_a, sea_ice_model.changegate_calib_b,
                                sea_ice_model.changegate_threshold),
-        T(sea_ice_model.temp_freeze), T(sea_ice_model.melt_rate), T(sea_ice_model.freeze_rate),
+        T(sea_ice_model.freezing_temperature), T(sea_ice_model.melt_rate), T(sea_ice_model.freeze_rate),
         T(dt_seconds))
 
     KernelAbstractions.synchronize(dev)
