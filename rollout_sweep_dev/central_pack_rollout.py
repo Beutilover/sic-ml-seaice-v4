@@ -150,6 +150,31 @@ SETS = {
                  "_hw2curvtanh100statemonog0.3_notos_lap",
                  dict(gate_low_center=0.13, gate_width=0.06,
                       gate_high_center=0.93, gate_width_high=0.025)),
+    # The ONE-DEGREE counterpart of the shipped set, for the paper's cross-resolution comparison.
+    # NOT shipped and NOT a release candidate: this release carries neither its weights nor the two
+    # one-degree caches they are normalised by, and the cache those weights were fitted on carries
+    # a BUILDER DEFECT (see cross_lap_oc2 below). The row is here so the comparison is reproducible
+    # from the released code, and because the suffixes are what fix the cache routing and the cross
+    # builder.
+    # Only the MID band was retrained: s64wtghw differs from s64wtgh in exactly one thing (the
+    # warm-ocean penalty on the 128-wide mid TEACHER), so the one-degree teacher was retrained with
+    # it and the 64-wide student re-distilled from THAT teacher, on cache_curv_1deglap. The LOW
+    # band is s64wtgh_1deg's own -- its recipe never carried that penalty. The HIGH band is the
+    # `_s64` fit (float64 input statistics) and that is not a free choice: on the one-degree cache
+    # the float32-fitted band's val objective is minimised at EPOCH 1, so val selection there
+    # yields an untrained network, while the `_s64` band is val-selected at a real epoch. At two
+    # degrees the same swap was measured free (val 0.01005 -> 0.01006). It is the smallest
+    # available mismatch against the shipped two-degree arm, and it is a mismatch.
+    # Gate SWEPT for this set on the TRAIN years, on the one-degree grid with cross_lap_oc2, in
+    # BOTH hemispheres, with no incumbent -- the mid band moved and the mid band is in the southern
+    # blend, so neither gate could be inherited.
+    #   north (0.05, 0.03, 0.93, 0.05)  TRAIN CORR 0.97564, single VAL check 0.97449
+    #   south (0.02, 0.03)              TRAIN CORR 0.95516, single VAL check 0.95660
+    "s64wtghw_1deg": ("_hw2curvtanh100zeroprop_1deglap_gatehead",
+                      "_hw2curvtanh100selfdist1_dist64_l1_wt100_warm100_mtas100_md_warm100_s64_1deglap",
+                      "_hw2curvtanh100statemonog0.3_notos_s64_1deglap",
+                      dict(gate_low_center=0.05, gate_width=0.03,
+                           gate_high_center=0.93, gate_width_high=0.05)),
     "s64wt": ("_hw2curvtanh100zeroprop_lap",
               "_hw2curvtanh100selfdist1_dist64_l1_wt100_mtas100_md_s64_lap",
               "_hw2curvtanh100statemonog0.3_notos_lap",
@@ -362,12 +387,23 @@ _HIGH = {"_nosmooth": "cache_rld_ablation_nosmooth",
 # [2026-10-15] the physical-Laplacian variant rebuilds ALL THREE bands into one pair of caches
 # (cache_curv_lap for low+mid, cache_high_wide_curv_lap for high), so a trailing _lap routes there by
 # rule instead of needing one literal entry per band suffix.
+# The ARCHITECTURE and loss markers appended after the cache marker are stripped first: the cache a
+# band was trained on is decided by the cache marker alone, and a band named *_lap_gatehead or
+# *_warm100_s64_lap must route to the same cache as the rest of its package. Shared by both routers
+# below so that the two can never disagree about which markers are part of the cache name.
+def _CACHE_BASE(suffix):
+    return (suffix.split("_mg")[0].split("_var")[0].split("_gr")[0].split("_vb")[0]
+            .split("_gatehead")[0].split("_trainsel")[0].replace("_warm100", ""))
+
+
 def LOWMID_CACHE_FOR(suffix):
-    # The ARCHITECTURE and loss markers appended after the cache marker are stripped first: the
-    # cache a band was trained on is decided by the cache marker alone, and a band named
-    # *_lap_gatehead or *_warm100_s64_lap must route to the same cache as the rest of its package.
-    base = (suffix.split("_mg")[0].split("_var")[0].split("_gr")[0].split("_vb")[0]
-            .split("_gatehead")[0].replace("_warm100", ""))
+    base = _CACHE_BASE(suffix)
+    # _1deglap BEFORE _lap, and the order is load-bearing: "_1deglap".endswith("_lap") is True, so
+    # the _lap rule below would send a one-degree band to the TWO-degree cache and normalise it
+    # with statistics it was never fitted on. A name test that ends at the cache marker instead of
+    # matching it is the defect family this release's own gate checks were extended for.
+    if base.endswith("_1deglap"):
+        return "cache_curv_1deglap"
     if base.endswith("_lap"):
         return "cache_curv_lap"
     if base not in _LOWMID:
@@ -376,11 +412,9 @@ def LOWMID_CACHE_FOR(suffix):
 
 
 def HIGH_CACHE_FOR(suffix):
-    # The ARCHITECTURE and loss markers appended after the cache marker are stripped first: the
-    # cache a band was trained on is decided by the cache marker alone, and a band named
-    # *_lap_gatehead or *_warm100_s64_lap must route to the same cache as the rest of its package.
-    base = (suffix.split("_mg")[0].split("_var")[0].split("_gr")[0].split("_vb")[0]
-            .split("_gatehead")[0].replace("_warm100", ""))
+    base = _CACHE_BASE(suffix)
+    if base.endswith("_1deglap"):           # see LOWMID_CACHE_FOR: this test must come first
+        return "cache_high_wide_curv_1deglap"
     if base.endswith("_lap"):
         return "cache_high_wide_curv_lap"
     if base not in _HIGH:
@@ -437,6 +471,79 @@ def cross_lap(sic2d, lat_coarse=None):
                      np.tanh(curv / 0.5).astype(np.float32)], axis=-1)
 
 
+def cross_lap_2deg(sic2d, lat_coarse=None):
+    """The three shipped columns on the TWO-DEGREE grid, i.e. the form the 2 deg CACHES hold and the
+    form a 2 deg-trained band sees on its OWN grid.
+
+    This is cross_lap with the factor of two removed. cross_lap exists to serve 2 deg-trained
+    weights at ONE degree: there a single cell is 1 deg, so the centred difference has to be
+    multiplied by 2 to land back in the per-2-deg units the weights were trained in. On the 2 deg
+    grid one cell ALREADY is the reference arc and no factor belongs.
+
+    It is also the right form for serving the ONE-degree-trained bands at 2 deg: their stencil is
+    +-2 cells of 1 deg = a 2 deg arc with no rescaling, and +-1 cell of 2 deg is the same arc, also
+    with no rescaling. The arc and the scaling match, which is why a cross-resolution score in that
+    direction is meaningful at all."""
+    assert lat_coarse is not None, "cross_lap_2deg needs lat_coarse; set R.CROSS_NEEDS_LAT = True"
+    lp = np.empty_like(sic2d); lp[1:] = sic2d[:-1]; lp[0] = np.nan
+    ln = np.empty_like(sic2d); ln[:-1] = sic2d[1:]; ln[-1] = np.nan
+    d0 = lambda nb: np.where(np.isfinite(nb), nb - sic2d, 0.0).astype(np.float32)
+    n_d, s_d = d0(lp), d0(ln)
+    w_d, e_d = d0(np.roll(sic2d, 1, 1)), d0(np.roll(sic2d, -1, 1))
+    cl2 = (np.maximum(np.cos(np.deg2rad(np.asarray(lat_coarse, dtype=np.float64))), 1e-3) ** 2
+           ).astype(np.float32)[:, None]
+    curv = (w_d + e_d) / 2.0 + cl2 * (n_d + s_d) / 2.0
+    return np.stack([(n_d - s_d) / 2.0, (w_d - e_d) / 2.0,
+                     np.tanh(curv / 0.5).astype(np.float32)], axis=-1)
+
+
+def cross_lap_oc2(sic2d, lat_coarse=None):
+    """The three columns as the ONE-DEGREE cache builds them, for weights FITTED on that cache
+    (`_1deglap`). Not shipped: the released package is the two-degree-trained set, and this builder
+    exists so the cross-resolution comparison in the paper is reproducible from this file.
+
+    cross_lap serves TWO-degree-trained weights on a one-degree grid: it differences the immediate
+    neighbours and multiplies the two gradient columns by 2.0 to put a one-degree difference back
+    into the per-two-degree units those weights were trained in. The one-degree CACHE does
+    something else -- build_cache_v2 with spatial_block=1, cross_offset_cells=2 samples the
+    neighbours TWO cells away, which is already a two-degree arc, and applies no factor. Serving a
+    `_1deglap` band with cross_lap would hand it a narrower stencil scaled by two: a different
+    operator, off its training distribution.
+
+    KNOWN DEFECT IN THE CACHE, and the reason this is a separate builder rather than a branch
+    inside cross_lap: a +-2 stencil reads exactly 0.000000 on the one-degree two-cell alternation,
+    where a +-1 stencil returns twice the alternation's amplitude at any resolution. The builder is
+    faithful to the cache; the defect is in the cache builder. [2026-12-08] build_cache_v2 applies
+    cross_offset_cells to the neighbour SAMPLING, so it reaches the curvature column as well as the
+    two gradient columns -- and the two want opposite conventions. The gradient columns want the
+    fixed angular baseline, because advection has a physical speed. The curvature column is
+    GRID-RELATIVE and that file says so in its own words: "a 2-cell checkerboard has per-cell
+    curvature +-1 at ANY resolution. Being grid-relative, its magnitude carries no physical meaning
+    across grids." A column defined per cell wants +-1 cell on every grid. The fix is a separate
+    curvature_offset_cells parameter, which this release's build_cache_v2 does not yet carry.
+
+    NOTHING HERE IS ABOUT NYQUIST, and an earlier version of this docstring said it was. Neither
+    grid undersamples its own two-cell mode; the one-degree grid represents that mode exactly. What
+    the defect produces is a zero in one input column's response at a wavelength the grid resolves
+    perfectly well. The same docstring also quoted 0.9640 as the two-degree arm's response on its
+    own checkerboard: that number is tanh(2), the curvature column's own bound saturating at
+    alternation amplitude 0.5, not an operator response."""
+    assert lat_coarse is not None, "cross_lap_oc2 needs lat_coarse; set R.CROSS_NEEDS_LAT = True"
+    oc = 2
+    lp = np.empty_like(sic2d); lp[oc:] = sic2d[:-oc]; lp[:oc] = sic2d[:oc]
+    ln = np.empty_like(sic2d); ln[:-oc] = sic2d[oc:]; ln[-oc:] = sic2d[-oc:]
+    d0 = lambda nb: np.where(np.isfinite(nb), nb - sic2d, 0.0).astype(np.float32)
+    n_d, s_d = d0(lp), d0(ln)
+    w_d, e_d = d0(np.roll(sic2d, oc, 1)), d0(np.roll(sic2d, -oc, 1))
+    # cast to float32 BEFORE squaring, which is the order build_cache_v2 uses; cross_lap squares in
+    # float64 and casts after, the two differ by 6e-08 on a real field, and matching the CACHE is
+    # the whole point of this builder
+    cl2 = np.maximum(np.cos(np.deg2rad(np.asarray(lat_coarse))), 1e-3).astype(np.float32)[:, None] ** 2
+    curv = (w_d + e_d) / 2.0 + cl2 * (n_d + s_d) / 2.0
+    return np.stack([(n_d - s_d) / 2.0, (w_d - e_d) / 2.0,
+                     np.tanh(curv / 0.5).astype(np.float32)], axis=-1)
+
+
 def cross_for(*suffixes):
     """Pick the cross-column builder a set of checkpoints was TRAINED on. The curvature column is an
     input, so using the wrong one silently evaluates the model off its training distribution -- the
@@ -446,7 +553,14 @@ def cross_for(*suffixes):
     # marker appended after it must be stripped before the test -- otherwise a band named
     # *_lap_gatehead reads as a different column from the rest of its own package and trips the
     # mixed-column assertion below. Stripping here keeps that assertion doing its real job.
-    _col = lambda x: x.split("_gatehead")[0].replace("_warm100", "")
+    _col = _CACHE_BASE
+    # The one-degree cache is its own column, and it is tested FIRST for the same reason the cache
+    # routers test it first: "_1deglap".endswith("_lap") is True.
+    oned = [bool(x) and _col(x).endswith("_1deglap") for x in suffixes if x is not None]
+    if any(oned):
+        assert all(oned), f"mixed grids in one package: {suffixes}"
+        R.CROSS_NEEDS_LAT = True
+        return cross_lap_oc2
     lap = [bool(x) and _col(x).endswith("_lap") for x in suffixes if x is not None]
     if any(lap):
         assert all(lap), f"mixed curvature columns in one package: {suffixes}"
