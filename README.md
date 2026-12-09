@@ -206,8 +206,16 @@ judged on:
   stay live. A year of melt forcing and a year of freeze forcing are run in both orders, and
   every configuration is repeated with the three columns zeroed as the control
 - `box_cycle_asymmetry.py` — the melt/freeze asymmetry of the box above. The two years are
-  built as equal and opposite excursions of the forcing about one midpoint state, so the
-  difference between the two responses is the model's own
+  built as equal and opposite excursions of the forcing about one midpoint state, so a
+  difference between the two responses is the model's own. The converse does not hold, and
+  the file says so: the amplitudes are measured from the chosen start, which is not the
+  state the two forcings reflect about, so amplitudes that come out equal are not evidence
+  of a symmetric closure
+- `box_response_curve.py` — the equilibrium concentration as a function of a uniform forcing,
+  which is where that asymmetry can actually be read. It also locates the midpoint attractor,
+  checks every point on the segment from both an ice-free and an ice-covered start for
+  bistability, and decomposes the box experiment's amplitudes into the spatial average and
+  the neighbour coupling
 - `box_cycle_energy_symmetry.py` — whether that construction, which is exact in the mixing
   weight, is also symmetric in the surface energy budget. It is not quite, and the factor is
   reported rather than assumed away

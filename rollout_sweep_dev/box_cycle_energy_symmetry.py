@@ -86,6 +86,11 @@ print(f"  the freeze year's energy excursion is {r:.2f}x the melt year's in the 
 print(f"  {abs(df + dm).max():.2f} W/m2 is the largest cell-wise residual against "
       f"{0.5 * (abs(df) + abs(dm)).max():.2f} W/m2 of excursion.")
 print("  The experiment is symmetric in the mixing weight and NOT in the surface energy, so any")
-print("  reading of the rate result has to carry this factor. It does not touch the AMPLITUDE")
-print("  result, which compares two equilibria rather than two forcings.")
+print("  reading of either the rate or the amplitude result has to carry this factor. An earlier")
+print("  version of this line claimed it did not touch the amplitude result, on the grounds that")
+print("  an amplitude compares two equilibria rather than two forcings. That was wrong: each of")
+print("  those equilibria is a response TO one of these forcings, so a 5% difference between the")
+print("  two forcings bears on the amplitudes at least as directly as on the rates. It is small")
+print("  next to the asymmetry box_response_curve.py measures in the response itself, and far")
+print("  larger than the 0.0004 residual the cycle experiment's amplitudes cancel to.")
 print("\nBOX_CYCLE_ENERGY_SYMMETRY_DONE")

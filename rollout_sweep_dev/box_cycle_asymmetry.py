@@ -10,8 +10,21 @@ that is, the two forcings are exact reflections of each other about the midpoint
 in every one of the six fields at once, because every field is the same convex combination of the
 same two observed endpoints. The box is also started from a uniform SIC, the same state for both
 phases. So each cell is given an equal and opposite excursion of its forcing from one common
-starting state, and ANY difference between the size of its two responses is the model's own
+starting state, and a difference between the size of its two responses is the model's own
 asymmetry rather than an asymmetry of the experiment.
+
+THE CONVERSE DOES NOT HOLD, and this file reported it as though it did until 2026-12-09. The
+amplitudes here are displacements from SIC_INIT, and SIC_INIT is a number this experiment chose. It
+is NOT the state the two forcings are reflections about: that state is the equilibrium under the
+midpoint forcing p = 1/2, and box_response_curve.py measures it at SIC 0.6028, a tenth of the scale
+away from the 0.5 start. Measured from the attractor instead, the same model moves 2.29x as far on
+the melt side as on the freeze side at the displacement this experiment uses, and 3.31x or 5.82x if
+the percentile cut defining the endpoints is widened. So dF + dM = 0 here does not mean the model
+is symmetric; it means two offsets cancelled, and that file's DECOMPOSITION section shows the two
+steps -- the spatial average over a curved response, then the neighbour coupling -- that do the
+cancelling, each of them 0.01 to 0.09 in SIC against a residual quoted at 0.0004. Read dF + dM as a
+property of this experiment's start, contrast and spatial pattern. The model's amplitude asymmetry
+is on the response curve, not here.
 
 Three quantities, and what each can and cannot say.
 
@@ -88,7 +101,10 @@ for idx in order:
           f"  {u:7.3f} | {x:+10.4f} {y:+9.4f} | {x + y:+8.4f} {'inf':>10s}")
 print(f"  {'box':>7s} | {dF.mean():+10.4f} {dM.mean():+9.4f} | {dF.mean() + dM.mean():+8.4f} "
       f"{abs(dF.mean()) / abs(dM.mean()):10.2f}")
-print(f"  a symmetric response would give dF + dM = 0 and a ratio of 1.00 in every row.")
+print(f"  a symmetric response would give dF + dM = 0 and a ratio of 1.00 in every row -- but see")
+print(f"  the docstring: these are displacements from the chosen START, not from the state the two")
+print(f"  forcings reflect about, so a row at 1.00 is NOT evidence that the model is symmetric.")
+print(f"  box_response_curve.py measures that state and the response about it.")
 # two things the per-cell table shows that the box mean hides
 grow = dM > 0
 _tas = COLD[FIELDS.index("tas")] + P_MELT.min() * (WARM - COLD)[FIELDS.index("tas")]
