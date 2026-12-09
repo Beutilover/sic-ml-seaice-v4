@@ -150,6 +150,81 @@ SETS = {
                  "_hw2curvtanh100statemonog0.3_notos_lap",
                  dict(gate_low_center=0.13, gate_width=0.06,
                       gate_high_center=0.93, gate_width_high=0.025)),
+    # [2026-12-08] "s64wtghw_1degc1": s64wtghw_1deg with the CURVATURE-STENCIL DEFECT REMOVED.
+    # The same four recorded band invocations, with CACHE_TAG=_1degc1lap in place of _1deglap and
+    # nothing else changed (train_1degc1lap_{low,mid_teacher,mid_student,high}.log).
+    #
+    # What the new cache fixes, and it is a defect rather than a variant: build_cache_v2 applied
+    # cross_offset_cells to the neighbour SAMPLING, so the one-degree caches got a +-2 cell
+    # CURVATURE column as well as a +-2 cell gradient. The gradient wants that -- a fixed angular
+    # baseline, because advection has a physical speed. The curvature column is the opposite, and
+    # that file says so ("a 2-cell checkerboard has per-cell curvature +-1 at ANY resolution. Being
+    # grid-relative, its magnitude carries no physical meaning across grids"). A +-2 second
+    # difference is identically 0 on a one-cell alternation, so `_1deglap`'s curvature column reads
+    # exactly 0.000000 on the one mode it exists to damp, while the centred gradient columns read 0
+    # there too on every grid by construction. No channel at all. curvature_offset_cells=1 restores
+    # it: measured on cross_lap_oc2_c1, -0.197375 on that alternation (pre-tanh -0.100000), the same
+    # value the shipped +-1 configuration reads at either resolution, with the gradient columns
+    # bit-identical to cross_lap_oc2 at every wavelength.
+    #
+    # TWO DEFECTS ARE FIXED HERE, NOT ONE, and neither is an option. Besides the curvature stencil,
+    # cache_curv_1deglap predates build_cache_v2's `stable_std`, so it stores a float32 reduction of
+    # the six base columns' mean and std -- tos's std is 685x off (rebuild_1deg_caches_stable_std.py
+    # measured it). Today's builder accumulates in float64. NO ABLATION AND NO CONTROL ARM IS OWED
+    # for either (client, 2026-12-08): a debug fix is not a variant, so there is no increment to
+    # attribute and nothing to hold fixed. The comparison this row exists for is the shipped two-
+    # degree arm against a CORRECT one-degree arm, not this row against s64wtghw_1deg.
+    # (A control cache with the defective stencil and today's statistics was built before that was
+    # settled, and was DELETED on 2026-12-08 along with its builder, by the same principle: keeping
+    # it invites someone to train the comparison that is not owed.)
+    #
+    # REPRODUCING THE CACHE from this release. build_cache_v2 here carries the fix, so the pair is
+    # the release notebook's own two calls with spatial_block 2 -> 1 and the two offsets stated:
+    #   low+mid  build_cache(..., spatial_block=1, cross_offset_cells=2, curvature_offset_cells=1,
+    #                        out_path="cache_curv_1degc1lap/...")
+    #   high     the same two offsets, out_path="cache_high_wide_curv_1degc1lap/..."
+    # Passing cross_offset_cells=2 without curvature_offset_cells now RAISES rather than silently
+    # rebuilding the defect, which is the point of the parameter.
+    # GATE: all-None on purpose, so gate_sweep_banded_v4.py treats this as NO_INCUMBENT. It must be
+    # swept on the TRAIN years, on the one-degree grid with cross_lap_oc2_c1, in BOTH hemispheres.
+    # Every band changed, so neither hemisphere's gate may be inherited from anything.
+    # HIGH BAND NAME. The three suffixes below are the names the four recorded invocations
+    # ACTUALLY wrote, verified against checkpoints_hemisphere_unified_rld_tdps on 2026-12-08. The
+    # high one carries NO `_s64` token, where s64wtghw_1deg's does, and the FIT IS THE SAME
+    # REGIME -- run_high_statemono.py adds no token for stable_stats (it says so, at
+    # VAL_STATS_AFTER), so the `_s64_1deglap` band got its token by hand on 2026-11-29 when
+    # float32 statistics were still the default. Today rollout_lib's STABLE_STATS defaults True
+    # and the log records it (`stable_stats=True`, train_1degc1lap_high.log line 1), so the fit is
+    # the float64-statistics one s64wtghw_1deg's row requires -- and on this cache it is also what
+    # the stored statistics are, the second defect fixed above. The name is left as the recorded
+    # invocation wrote it rather than renamed to match the older arm, so the row and the log agree.
+    "s64wtghw_1degc1": ("_hw2curvtanh100zeroprop_1degc1lap_gatehead",
+                        "_hw2curvtanh100selfdist1_dist64_l1_wt100_warm100_mtas100_md_warm100_s64_1degc1lap",
+                        "_hw2curvtanh100statemonog0.3_notos_1degc1lap",
+    # GATE SWEPT FOR THIS SET 2026-12-08 on the TRAIN years, on the one-degree grid with
+    # cross_lap_oc2_c1, BOTH hemispheres, NO_INCUMBENT (the row was created with all four values
+    # None so nothing could be inherited). Logs gate_sweep_s64wtghw_1degc1_{north,south}.log.
+    #   north (0.04, 0.05, 0.93, 0.05)  TRAIN CORR 0.97470 / RMSE 0.08567 / yearly-min -0.0036
+    #                                   single VAL check 0.97342
+    #   south (0.02, 0.03)              TRAIN CORR 0.95372 / RMSE 0.12951 / yearly-min -0.0230
+    #                                   single VAL check 0.95583
+    # Against s64wtghw_1deg (north 0.97564 TRAIN / 0.97449 VAL, south 0.95516 / 0.95660) these are
+    # lower by 0.00094 north and 0.00144 south on TRAIN. That is inside the flatness this sweep
+    # measures on its own low axes (see the interior check below, where two neighbours tie with the
+    # optimum to five places) and inside the spread across years, so it is not read as a cost of
+    # fixing the cache and is not carried into the paper as one. Nor would it be a reason to keep
+    # the defective cache: a +-2 cell curvature column is identically zero on the grid-scale mode
+    # it exists to damp and a tos std 685x off is wrong input scaling. Neither is a tuning choice.
+    # The high centre came out 0.93 and the high width 0.05 for the FOURTH independent sweep in
+    # this lineage; only the two low axes moved. Read that move as nothing -- this sweep's own
+    # interior check reports low width 0.045 and 0.055 as HIGHER than the optimum (tied at 0.97470
+    # to five places), i.e. the low axes are the same flat ridge every sweep here finds. The low
+    # weight at SIC=0 is 0.690, against 0.841 for s64wtghw_1deg: closer to the 0.65 separation
+    # floor, still inside it. SOUTH is the same (0.02, 0.03) both other one-degree arms swept to,
+    # independently re-derived because every band moved here; it sits ON the separation boundary
+    # (low@SIC=0 is 0.661 against the required 0.65), as the southern gate does in every set.
+                        dict(gate_low_center=0.04, gate_width=0.05,
+                             gate_high_center=0.93, gate_width_high=0.05)),
     # The ONE-DEGREE counterpart of the shipped set, for the paper's cross-resolution comparison.
     # NOT shipped and NOT a release candidate: this release carries neither its weights nor the two
     # one-degree caches they are normalised by, and the cache those weights were fitted on carries
@@ -402,6 +477,11 @@ def LOWMID_CACHE_FOR(suffix):
     # the _lap rule below would send a one-degree band to the TWO-degree cache and normalise it
     # with statistics it was never fitted on. A name test that ends at the cache marker instead of
     # matching it is the defect family this release's own gate checks were extended for.
+    # [2026-12-08] _1degc1lap BEFORE _1deglap, for the reason the _1deglap test comes
+    # before _lap: "_1degc1lap".endswith("_1deglap") is FALSE, but a future test written
+    # with `in` instead of `endswith` would match both, and the caches differ.
+    if base.endswith("_1degc1lap"):
+        return "cache_curv_1degc1lap"
     if base.endswith("_1deglap"):
         return "cache_curv_1deglap"
     if base.endswith("_lap"):
@@ -413,6 +493,11 @@ def LOWMID_CACHE_FOR(suffix):
 
 def HIGH_CACHE_FOR(suffix):
     base = _CACHE_BASE(suffix)
+    # [2026-12-08] _1degc1lap BEFORE _1deglap, for the reason the _1deglap test comes
+    # before _lap: "_1degc1lap".endswith("_1deglap") is FALSE, but a future test written
+    # with `in` instead of `endswith` would match both, and the caches differ.
+    if base.endswith("_1degc1lap"):
+        return "cache_high_wide_curv_1degc1lap"
     if base.endswith("_1deglap"):           # see LOWMID_CACHE_FOR: this test must come first
         return "cache_high_wide_curv_1deglap"
     if base.endswith("_lap"):
@@ -544,6 +629,45 @@ def cross_lap_oc2(sic2d, lat_coarse=None):
                      np.tanh(curv / 0.5).astype(np.float32)], axis=-1)
 
 
+def cross_lap_oc2_c1(sic2d, lat_coarse=None):
+    """[2026-12-08] The three columns as the FIXED one-degree cache builds them (`_1degc1lap`):
+    gradient on a +-2 cell stencil, curvature on a +-1 cell stencil.
+
+    This is cross_lap_oc2 with the defect removed. The two kinds of column have opposite scale
+    conventions and build_cache_v2 states both: the gradient takes a fixed ANGULAR baseline, so at
+    one degree it samples two cells away and is not rescaled; the curvature column is deliberately
+    GRID-RELATIVE ("a 2-cell checkerboard has per-cell curvature +-1 at ANY resolution"), so it
+    samples the immediate neighbours on whatever grid it is given. cross_offset_cells used to reach
+    both, which is how the `_1deglap` caches ended up with a +-2-cell curvature column that reads
+    exactly 0.000000 on the one-degree two-cell alternation -- the one mode the column exists to
+    damp, and one the centred gradient columns are blind to on every grid by construction.
+
+    Mirrors build_cache_1deg_train_curv1.py's call exactly: cross_offset_cells=2,
+    curvature_offset_cells=1. The float32 cast order on cos(lat) follows build_cache_v2's, as
+    cross_lap_oc2's comment explains.
+
+    Measured on this builder, 2026-12-08: on the one-degree two-cell alternation the curvature
+    column returns twice the amplitude pre-tanh, exactly as the shipped +-1 configuration does at
+    either resolution, against 0.000000 for cross_lap_oc2."""
+    assert lat_coarse is not None, "cross_lap_oc2_c1 needs lat_coarse; set R.CROSS_NEEDS_LAT = True"
+    d0 = lambda nb: np.where(np.isfinite(nb), nb - sic2d, 0.0).astype(np.float32)
+    # gradient: +-2 cells = the fixed 2 deg arc at one degree, no rescaling
+    oc = 2
+    g_lp = np.empty_like(sic2d); g_lp[oc:] = sic2d[:-oc]; g_lp[:oc] = sic2d[:oc]
+    g_ln = np.empty_like(sic2d); g_ln[:-oc] = sic2d[oc:]; g_ln[-oc:] = sic2d[-oc:]
+    gn_d, gs_d = d0(g_lp), d0(g_ln)
+    gw_d, ge_d = d0(np.roll(sic2d, oc, 1)), d0(np.roll(sic2d, -oc, 1))
+    # curvature: +-1 cell, the grid-relative convention
+    c_lp = np.empty_like(sic2d); c_lp[1:] = sic2d[:-1]; c_lp[:1] = sic2d[:1]
+    c_ln = np.empty_like(sic2d); c_ln[:-1] = sic2d[1:]; c_ln[-1:] = sic2d[-1:]
+    cn_d, cs_d = d0(c_lp), d0(c_ln)
+    cw_d, ce_d = d0(np.roll(sic2d, 1, 1)), d0(np.roll(sic2d, -1, 1))
+    cl2 = np.maximum(np.cos(np.deg2rad(np.asarray(lat_coarse))), 1e-3).astype(np.float32)[:, None] ** 2
+    curv = (cw_d + ce_d) / 2.0 + cl2 * (cn_d + cs_d) / 2.0
+    return np.stack([(gn_d - gs_d) / 2.0, (gw_d - ge_d) / 2.0,
+                     np.tanh(curv / 0.5).astype(np.float32)], axis=-1)
+
+
 def cross_for(*suffixes):
     """Pick the cross-column builder a set of checkpoints was TRAINED on. The curvature column is an
     input, so using the wrong one silently evaluates the model off its training distribution -- the
@@ -556,6 +680,11 @@ def cross_for(*suffixes):
     _col = _CACHE_BASE
     # The one-degree cache is its own column, and it is tested FIRST for the same reason the cache
     # routers test it first: "_1deglap".endswith("_lap") is True.
+    onec1 = [bool(x) and _col(x).endswith("_1degc1lap") for x in suffixes if x is not None]
+    if any(onec1):
+        assert all(onec1), f"mixed grids in one package: {suffixes}"
+        R.CROSS_NEEDS_LAT = True
+        return cross_lap_oc2_c1
     oned = [bool(x) and _col(x).endswith("_1deglap") for x in suffixes if x is not None]
     if any(oned):
         assert all(oned), f"mixed grids in one package: {suffixes}"

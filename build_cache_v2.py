@@ -68,6 +68,31 @@ def build_cache(
     spherical_gradient_cross=False,
     gradient_basis_cross=False,
     cross_offset_cells=1,
+    # [2026-12-08] curvature_offset_cells: the neighbour stencil for the CURVATURE column ALONE,
+    # in cells. It exists because cross_offset_cells must not reach this column.
+    #
+    # The two kinds of cross column have OPPOSITE scale conventions, and both are stated in this
+    # file. The gradient columns take a fixed ANGULAR baseline (cross_offset_cells' own comment
+    # below: advection is physical and has a physical speed, so the same weights need the same arc
+    # on any grid). The curvature column is deliberately GRID-RELATIVE -- see
+    # curvature_tanh_scale's comment: "what it damps is grid-scale structure and a 2-cell
+    # checkerboard has per-cell curvature +-1 at ANY resolution. Being grid-relative, its
+    # magnitude carries no physical meaning across grids". A grid-relative column wants +-1 cell at
+    # every resolution, which is the opposite of a fixed arc.
+    #
+    # Until today oc was applied to the neighbour SAMPLING, so it reached both kinds, and the
+    # one-degree caches (cross_offset_cells=2) got a +-2-cell curvature column. A second difference
+    # taken across two cells is identically zero on a one-cell alternation, so those caches carry a
+    # curvature column that reads exactly 0 on the one mode the column exists to damp, while the
+    # centred gradient columns read 0 there too, as they do on every grid by construction. The
+    # weight sets trained on them have no channel for their own grid-scale mode. That is a defect
+    # of this builder, not a cost of training at one degree.
+    #
+    # DEFAULT IS None AND None IS NOT A SILENT FALLBACK. With cross_offset_cells=1 (every two-degree
+    # cache ever built) None resolves to 1 and nothing changes, bit for bit. With
+    # cross_offset_cells>1 None RAISES: the caller has to say which stencil it wants, so the defect
+    # cannot come back by omission the way it arrived.
+    curvature_offset_cells=None,
     curvature_cross=False,
     curvature_tanh_scale=0.0,
     # [2026-10-15] ISOTROPIC curvature, the standard five-point Laplacian mean
@@ -115,6 +140,27 @@ def build_cache(
     files = sorted(Path(f) for f in files)
     if len(files) == 0:
         raise ValueError("No files provided.")
+
+    # [2026-12-08] resolve the two cross stencils HERE, not inside the sampling loop: the saved
+    # metadata below needs occ, and a loop variable is not a contract. See curvature_offset_cells
+    # in the signature for why one offset cannot serve both columns.
+    oc = int(cross_offset_cells)
+    if oc < 1:
+        raise ValueError("cross_offset_cells must be >= 1")
+    if curvature_offset_cells is None:
+        if oc != 1:
+            raise ValueError(
+                f"cross_offset_cells={oc} with curvature_offset_cells unset. The gradient and "
+                "curvature columns have opposite scale conventions (fixed angular arc vs "
+                "grid-relative), so one offset cannot serve both. Pass curvature_offset_cells=1 "
+                "for the grid-relative column this file documents, or "
+                f"curvature_offset_cells={oc} to reproduce the pre-2026-12-08 one-degree caches, "
+                "whose curvature column reads exactly 0 on the grid-scale mode.")
+        occ = 1
+    else:
+        occ = int(curvature_offset_cells)
+        if occ < 1:
+            raise ValueError("curvature_offset_cells must be >= 1")
 
     hemisphere = hemisphere.lower()
     window_days = int(window_days)
@@ -393,9 +439,7 @@ def build_cache(
         # -- with the baseline held at the same number of degrees the raw centred differences are
         # already in the same per-2-deg units on both grids, so existing normalization statistics
         # transfer unchanged; dividing would only rescale by a constant the normalization absorbs.
-        oc = int(cross_offset_cells)
-        if oc < 1:
-            raise ValueError("cross_offset_cells must be >= 1")
+        # oc / occ resolved at the top of the function
         sic_latprev = np.empty_like(sic); sic_latprev[oc:] = sic[:-oc]; sic_latprev[:oc] = sic[:oc]
         sic_latnext = np.empty_like(sic); sic_latnext[:-oc] = sic[oc:]; sic_latnext[-oc:] = sic[-oc:]
         sic_lonprev = np.roll(sic, oc, axis=1)
@@ -425,6 +469,20 @@ def build_cache(
             # the pole relative to the meridional one.
             coslat = np.maximum(np.cos(np.deg2rad(lat_coarse[i])), 1e-3).astype(np.float32)
             lon_diff = (lon_diff[0] / coslat, lon_diff[1] / coslat)
+
+        # [2026-12-08] the curvature column's own stencil. When occ == oc these ARE the gradient's
+        # arrays (the same objects), so every cache built before today is reproduced bit for bit.
+        if curvature_cross and occ != oc:
+            c_latprev = np.empty_like(sic); c_latprev[occ:] = sic[:-occ]; c_latprev[:occ] = sic[:occ]
+            c_latnext = np.empty_like(sic); c_latnext[:-occ] = sic[occ:]; c_latnext[-occ:] = sic[-occ:]
+            c_lat_diff = diff_or_zero(c_latprev), diff_or_zero(c_latnext)
+            c_lon_diff = (diff_or_zero(np.roll(sic, occ, axis=1)),
+                          diff_or_zero(np.roll(sic, -occ, axis=1)))
+            if spherical_gradient_cross:
+                _csl = np.maximum(np.cos(np.deg2rad(lat_coarse[i])), 1e-3).astype(np.float32)
+                c_lon_diff = (c_lon_diff[0] / _csl, c_lon_diff[1] / _csl)
+        else:
+            c_lat_diff, c_lon_diff = lat_diff, lon_diff
 
         if gradient_basis_cross:
             # N and S (and separately W and E) are highly anti-correlated in the real data (r=-0.6
@@ -490,14 +548,16 @@ def build_cache(
                 # only the zonal mode is actually excited (the artifact is radial, i.e. alternating
                 # along longitude), and meridian convergence makes zonal cells the small ones. A
                 # meridional column would add distribution shift for no demonstrated need.
+                # c_lat_diff / c_lon_diff are the CURVATURE stencil: identical objects to
+                # lat_diff / lon_diff unless curvature_offset_cells differs from cross_offset_cells.
                 if curvature_laplacian:
                     _cl2 = np.maximum(np.cos(np.deg2rad(lat_coarse[i])), 1e-3).astype(np.float32) ** 2
-                    curv_we = ((lon_diff[0] + lon_diff[1]) / 2.0
-                               + _cl2 * (lat_diff[0] + lat_diff[1]) / 2.0)
+                    curv_we = ((c_lon_diff[0] + c_lon_diff[1]) / 2.0
+                               + _cl2 * (c_lat_diff[0] + c_lat_diff[1]) / 2.0)
                 elif curvature_isotropic:
-                    curv_we = (lat_diff[0] + lat_diff[1] + lon_diff[0] + lon_diff[1]) / 4.0
+                    curv_we = (c_lat_diff[0] + c_lat_diff[1] + c_lon_diff[0] + c_lon_diff[1]) / 4.0
                 else:
-                    curv_we = (lon_diff[0] + lon_diff[1]) / 2.0
+                    curv_we = (c_lon_diff[0] + c_lon_diff[1]) / 2.0
                 if curvature_tanh_scale > 0:
                     # [2026-10-01] Bound the curvature column with tanh(c / s).
                     #
@@ -635,6 +695,10 @@ def build_cache(
         q4_cross=np.array(q4_cross),
         cross_offset_cells=np.array(cross_offset_cells),
         cross_offset_deg=np.array(cross_offset_cells * spatial_block * 1.0),
+        # [2026-12-08] provenance: a cache WITHOUT this key predates curvature_offset_cells and its
+        # curvature column therefore used the gradient's stencil.
+        curvature_offset_cells=np.array(occ),
+        curvature_offset_deg=np.array(occ * spatial_block * 1.0),
     )
 
     print(f"saved cache -> {out_path.resolve()}")
