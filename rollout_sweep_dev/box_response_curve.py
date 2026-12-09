@@ -283,6 +283,9 @@ else:
                "box_cycle_multicell.npz, control"),
               ("measured with the cross columns LIVE", on_m, on_f,
                "box_cycle_multicell.npz, the experiment")]
+    DECOMP = dict(labels=np.array([s[0] for s in stages]),
+                  melt=np.array([s[1] for s in stages]),
+                  freeze=np.array([s[2] for s in stages]), start=s0)
     print(f"  {'stage':>40s} | {'melt eq':>8s} {'freeze eq':>9s} | {'dM':>8s} {'dF':>8s} "
           f"{'dF+dM':>8s} {'|dF/dM|':>8s} |")
     for lab, em, ef, note in stages:
@@ -296,4 +299,20 @@ else:
     print("  symmetry is quoted at: the spatial average carries the ratio past 1 and the neighbour")
     print("  coupling brings it back. The symmetry is therefore a property of this experiment's")
     print("  start, contrast and spatial pattern, NOT a symmetry the model has.")
-print("\nBOX_RESPONSE_CURVE_DONE")
+# --- the arrays, so the figure is drawn from the run and not from a parsed log -------------------
+OUT = C.ROOT / "report_figures" / "box_response_curve.npz"
+_dec = {f"decomp_{k}": v for k, v in (DECOMP.items() if "DECOMP" in dir() else ())}
+np.savez(OUT, **_dec, p=PGRID, pcts=np.array(PCTS), blocks=BLOCKS, set=np.array(SET), grid=GRID, lat=LAT,
+         gate=np.array([gate.get(k) if gate.get(k) is not None else np.nan for k in
+                        ("gate_low_center", "gate_width", "gate_high_center", "gate_width_high")]),
+         **{f"{tag}|{pct:g}": np.array(v) for pct in PCTS for tag, v in (
+             ("eq_from0", [r[1] for r in CURVES[pct]]),
+             ("eq_from1", [r[2] for r in CURVES[pct]]),
+             ("drift", [r[3] for r in CURVES[pct]]),
+             ("f_open", [r[4] for r in CURVES[pct]]),
+             ("gates", [list(r[5]) for r in CURVES[pct]]),
+             ("cold", [endpoints(pct)[0][k] for k in FIELDS]),
+             ("warm", [endpoints(pct)[1][k] for k in FIELDS]))},
+         forcing_fields=np.array(FIELDS))
+print(f"\ncurves saved to {OUT}")
+print("BOX_RESPONSE_CURVE_DONE")

@@ -219,7 +219,7 @@ judged on:
 - `box_cycle_energy_symmetry.py` — whether that construction, which is exact in the mixing
   weight, is also symmetric in the surface energy budget. It is not quite, and the factor is
   reported rather than assumed away
-- `plot_box_cycle_paper.py`, `plot_box_cycle_multicell.py` — the figures for the two
+- `plot_box_cycle_paper.py`, `plot_box_cycle_multicell.py`, `plot_box_response_curve.py` — the figures for the two
 - `rollout_lib.py`, `_eval_rows*.py` — the shared loading and scoring code
 
 These scripts resolve the repository root from their own location (override with
