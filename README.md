@@ -204,18 +204,18 @@ judged on:
   whole integration. Here a small biperiodic box is driven by a forcing that varies in space
   and is held fixed in time, which no uniform state can be a fixed point of, so the columns
   stay live. A year of melt forcing and a year of freeze forcing are run in both orders, and
-  every configuration is repeated with the three columns zeroed as the control
-- `box_cycle_asymmetry.py` — the melt/freeze asymmetry of the box above. The two years are
-  built as equal and opposite excursions of the forcing about one midpoint state, so a
-  difference between the two responses is the model's own. The converse does not hold, and
-  the file says so: the amplitudes are measured from the chosen start, which is not the
-  state the two forcings reflect about, so amplitudes that come out equal are not evidence
-  of a symmetric closure
-- `box_response_curve.py` — the equilibrium concentration as a function of a uniform forcing,
-  which is where that asymmetry can actually be read. It also locates the midpoint attractor,
-  checks every point on the segment from both an ice-free and an ice-covered start for
-  bistability, and decomposes the box experiment's amplitudes into the spatial average and
-  the neighbour coupling
+  every configuration is repeated with the three columns zeroed as the control. The two years
+  are exact mirrors about a centre forcing, and the box is spun up under that centre forcing
+  first, so the state they start from is its equilibrium rather than a number chosen for them
+  — without that, two amplitudes can come out equal while the response is strongly asymmetric
+- `box_cycle_asymmetry.py` — the melt/freeze asymmetry of the box above, in amplitude, in
+  rate, and at the first step before any feedback through the state has acted. It checks the
+  mirror and the start it is measured from rather than assuming either
+- `box_response_curve.py` — the equilibrium concentration as a function of a uniform forcing:
+  an independent measurement of the same asymmetry, the place the spin-up's end state can be
+  read off, a check of every point on the segment from both an ice-free and an ice-covered
+  start for bistability, and a comparison of the box's two equilibria against what the curve
+  predicts for them
 - `box_cycle_energy_symmetry.py` — whether that construction, which is exact in the mixing
   weight, is also symmetric in the surface energy budget. It is not quite, and the factor is
   reported rather than assumed away

@@ -28,13 +28,31 @@ therefore a point on the segment between two means of real data, and the fields 
 they do in the data. The two endpoints are the mean of the coldest and the warmest 5 per cent of
 the northern training population by air temperature, which is box_forced_cycle.py's construction.
 
-  melt year    p = 1 - CONTRAST * u,  u in [0,1] across the box  (warm everywhere, warmest at u=0)
-  freeze year  p =     CONTRAST * u                              (cold everywhere, coldest at u=0)
+  melt year    p = CENTER + EXCURSION * (1 - CONTRAST * u),   u in [0,1] across the box
+  freeze year  p = CENTER - EXCURSION * (1 - CONTRAST * u)
 
-so both years are unambiguously a melt year and a freeze year, and the spatial pattern is the same
-shape in both. The caveat box_forced_cycle.py states applies here too and is not hidden: a
-deep-winter cold snap at SIC 0 barely occurs in ERA5, so the corners of this box sit outside the
-training support.
+so p_melt + p_freeze = 2 * CENTER in every cell: the two years are exact reflections of each other
+about one forcing, in all six fields at once, and the spatial pattern is the same shape in both.
+
+THE START IS SPUN UP, AND THAT IS THE WHOLE OF THE FIX. [2026-12-09] This file first ran with the
+mirror centred on p = 1/2 and the box started from a chosen SIC of 0.5, and reported that the two
+branches moved the same distance in opposite directions. That was an artefact of the pairing. The
+state the two forcings are reflections about is not a number one picks, it is the EQUILIBRIUM UNDER
+THE CENTRE FORCING, and at p = 1/2 that equilibrium is SIC 0.6028 (box_response_curve.py), a tenth
+of the scale from the 0.5 the box was started at. Amplitudes measured from a state that is not the
+centre of the forcing can come out equal while the response is strongly asymmetric, which is what
+happened.
+
+The fix does not require a contrived centre. The box is SPUN UP under the centre forcing itself for
+SPINUP_BLOCKS blocks, and that spun-up state -- uniform, since the centre forcing is uniform -- is
+what both years start from. Any representative centre then works, because the start is its
+equilibrium by construction rather than by coincidence. The default centre is p = 1/2, the midpoint
+of the segment between the two observed endpoint climatologies, which is the obvious general
+choice. MIRROR_CENTER=equilibrium is also available and solves instead for the p whose equilibrium
+is SIC_INIT, which makes the start a round number at the cost of a centre that is not.
+
+The caveat box_forced_cycle.py states applies here too and is not hidden: a deep-winter cold snap
+at SIC 0 barely occurs in ERA5, so the corners of this box can sit outside the training support.
 
 BIPERIODICITY. The shipped cross builders roll in longitude but clamp in latitude, so a bare NxN
 array would not be periodic meridionally. The box is tiled three times in latitude before the
@@ -53,7 +71,9 @@ not a hysteresis loop: re-run at PHASE_BLOCKS=146 and both pairs agree to 0.0000
 converging. Checked 2026-12-09.
 
 Usage: box_cycle_multicell.py [set_name ...]      default: s64wtghw, the shipped two-degree arm
-Env:   N=5  PHASE_BLOCKS=73  FORCING_CONTRAST=0.6  SIC_INIT=0.5  LAT=80  GRID=2
+Env:   N=5  PHASE_BLOCKS=73  FORCING_CONTRAST=0.4  LAT=80  GRID=2
+       MIRROR_CENTER=0.5|equilibrium   EXCURSION=0.3   SPINUP_BLOCKS=73   SIC_INIT=0.5
+       (SIC_INIT seeds the spin-up and, with MIRROR_CENTER=equilibrium, is the target it solves for)
 """
 import os
 import sys
@@ -85,6 +105,17 @@ PHASE_BLOCKS = int(os.environ.get("PHASE_BLOCKS", 73))        # one year of 5-da
 # most spatial structure the experiment can carry while still meaning what it says.
 CONTRAST = float(os.environ.get("FORCING_CONTRAST", 0.4))     # 0 gives the uniform-forcing case
 SIC_INIT = float(os.environ.get("SIC_INIT", 0.5))
+# the p the two years are reflections about: solved so that its own equilibrium is SIC_INIT, or a
+# number to override it (0.5 is the original pairing, kept reachable rather than deleted)
+MIRROR_CENTER = os.environ.get("MIRROR_CENTER", "0.5")
+# blocks under the centre forcing before the two years begin. Its end state is what both years
+# start from, and it is what makes the two amplitudes comparable without contriving the centre.
+SPINUP_BLOCKS = int(os.environ.get("SPINUP_BLOCKS", 73))
+# how far either year's forcing sits from that centre at its strongest cell. The ceiling is set by
+# the segment, since p has to stay in [0,1]; the default is well inside it and was chosen so that
+# NEITHER branch saturates -- a melt year that pins every cell at zero measures the bound, not the
+# response.
+EXCURSION = float(os.environ.get("EXCURSION", 0.3))
 FIELDS = ("tas", "rsds", "wind", "rld", "tdps", "tos")
 # The builder is the one the arm was FITTED with, on the grid the box runs on -- the pairing
 # test_set_cross_resolution.py tabulates. A two-degree arm on a two-degree grid differences
@@ -136,9 +167,13 @@ for G in (COLD, WARM):
 _c = np.cos(2 * np.pi * np.arange(N) / N)
 _s = _c[:, None] + _c[None, :]
 U = ((_s - _s.min()) / (_s.max() - _s.min())).astype(np.float64)
-P_MELT = 1.0 - CONTRAST * U         # warm everywhere, warmest where u = 0
-P_FREEZE = CONTRAST * U             # cold everywhere, coldest where u = 0
 LATS = np.full(3 * N, LAT, dtype=np.float64)
+
+
+def mirrored(center):
+    """The two years' mixing weights, exact reflections of each other about `center`."""
+    d = EXCURSION * (1.0 - CONTRAST * U)       # strongest at u = 0, weakest at u = 1
+    return center + d, center - d
 
 
 def forcing_grid(p):
@@ -147,19 +182,15 @@ def forcing_grid(p):
             for k in FIELDS + ("rls",)}
 
 
-F_MELT, F_FREEZE = forcing_grid(P_MELT), forcing_grid(P_FREEZE)
 print(f"BOX {N} x {N} cells, biperiodic, on the {GRID}-degree grid at {LAT:.0f}N")
 print(f"  {PHASE_BLOCKS} five-day blocks per phase ({PHASE_BLOCKS * 5 / 365.0:.2f} years), "
-      f"two phases per run, both orders; forcing contrast {CONTRAST}")
+      f"two phases per run, both orders")
+print(f"  excursion {EXCURSION} either side of the mirror centre, spatial contrast {CONTRAST}")
 print(f"  initial condition SIC = {SIC_INIT} in every cell: the structure comes from the FORCING, "
       f"not from the initial state")
 print("the two endpoint states, each the mean of the coldest/warmest 5% of the north population:")
 print("  cold (p=0): " + "  ".join(f"{k}={COLD[k]:.2f}" for k in FIELDS))
 print("  warm (p=1): " + "  ".join(f"{k}={WARM[k]:.2f}" for k in FIELDS))
-print(f"  melt year   p {P_MELT.min():.2f} to {P_MELT.max():.2f}   "
-      f"tas {F_MELT['tas'].min():.2f} to {F_MELT['tas'].max():.2f} K")
-print(f"  freeze year p {P_FREEZE.min():.2f} to {P_FREEZE.max():.2f}   "
-      f"tas {F_FREEZE['tas'].min():.2f} to {F_FREEZE['tas'].max():.2f} K\n")
 
 
 def cross_biperiodic(box, cross_fn):
@@ -190,9 +221,67 @@ def step(box, hist, F, models, norms, gate, cross_fn, zero_cross):
     return nxt, cross, (gl.mean(), gm.mean(), gh.mean())
 
 
-def run(models, norms, gate, cross_fn, order, zero_cross=False):
+def equilibrium(p, models, norms, gate, cross_fn, blocks=120, s0=None):
+    """SIC a UNIFORM box settles to under a uniform forcing of weight p. The box stays uniform, so
+    the neighbour columns are exactly zero and this is the local map's own fixed point."""
+    box = np.full((N, N), SIC_INIT if s0 is None else s0, dtype=np.float32)
+    hist = [box.copy(), box.copy(), box.copy()]
+    F = {k: np.full((N, N), COLD[k] + p * (WARM[k] - COLD[k]), dtype=np.float32)
+         for k in FIELDS + ("rls",)}
+    last = []
+    for _ in range(blocks):
+        nxt, _, _ = step(box, hist, F, models, norms, gate, cross_fn, False)
+        last.append(float(nxt.mean()))
+        hist = [hist[1], hist[2], box.copy()]
+        box = nxt
+    return float(np.mean(last[-10:]))
+
+
+def solve_center(models, norms, gate, cross_fn, target, lo=0.0, hi=1.0, iters=24):
+    """The forcing weight whose own equilibrium is `target`, by bisection.
+
+    This is the state the two years have to be reflections about if their amplitudes are to be
+    compared. It is solved against the model being run rather than assumed, because it is a
+    property of the model and not of the experiment: for the shipped two-degree arm it is nowhere
+    near p = 1/2. The response falls with p, so the bracket is inverted.
+    """
+    e_lo, e_hi = equilibrium(lo, models, norms, gate, cross_fn), equilibrium(hi, models, norms, gate, cross_fn)
+    if not (e_hi <= target <= e_lo):
+        raise SystemExit(f"SIC_INIT={target} is outside this segment's equilibria "
+                         f"[{e_hi:.4f}, {e_lo:.4f}]: no centre exists, lower or raise SIC_INIT")
+    for _ in range(iters):
+        mid = 0.5 * (lo + hi)
+        if equilibrium(mid, models, norms, gate, cross_fn) > target:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def spinup(center, models, norms, gate, cross_fn, zero_cross=False):
+    """The box under the CENTRE forcing, from SIC_INIT, for SPINUP_BLOCKS blocks.
+
+    The centre forcing is uniform, so this ends uniform whatever it started from, and what it ends
+    at is the equilibrium the two years are excursions about. Returning the history as well lets
+    both years begin with the same three-step memory the spin-up left, rather than a stationary one.
+    """
     box = np.full((N, N), SIC_INIT, dtype=np.float32)
-    hist = [box.copy(), box.copy(), box.copy()]      # stationary start: nothing known before t=0
+    hist = [box.copy(), box.copy(), box.copy()]
+    F = {k: np.full((N, N), COLD[k] + center * (WARM[k] - COLD[k]), dtype=np.float32)
+         for k in FIELDS + ("rls",)}
+    traj = []
+    for _ in range(SPINUP_BLOCKS):
+        nxt, _, _ = step(box, hist, F, models, norms, gate, cross_fn, zero_cross)
+        traj.append(float(nxt.mean()))
+        hist = [hist[1], hist[2], box.copy()]
+        box = nxt
+    return box, hist, traj
+
+
+def run(models, norms, gate, cross_fn, order, F_MELT, F_FREEZE, start, start_hist,
+        zero_cross=False):
+    box = start.copy()
+    hist = [h.copy() for h in start_hist]
     rec = []
     for phase in order:
         F = F_FREEZE if phase == "freeze" else F_MELT
@@ -219,7 +308,7 @@ def tail_field(rec, phase_index):
     return rec[(phase_index + 1) * PHASE_BLOCKS - 1]["field"]
 
 
-results, control = {}, {}
+results, control, CENTERS = {}, {}, {}
 for name in SETS:
     spec = C.SETS[name]
     lm, mid, hi, gate = spec[0], spec[1], spec[2], spec[3]
@@ -234,10 +323,45 @@ for name in SETS:
     cross_fn = getattr(C, BUILDER[(marker, GRID)])
     models, norms = C.load(lm, hi, mid)
     print(f"\n{'=' * 104}\n{name}   builder {cross_fn.__name__}   grid {GRID} deg   gate {gate}")
+    # the centre first, because everything the two years are is defined relative to it
+    if MIRROR_CENTER == "equilibrium":
+        center = solve_center(models, norms, gate, cross_fn, SIC_INIT)
+        print(f"  MIRROR CENTRE solved for this set: p = {center:.4f}, the forcing whose own")
+        print(f"  equilibrium is SIC {SIC_INIT:g}.")
+    else:
+        center = float(MIRROR_CENTER)
+        print(f"  MIRROR CENTRE p = {center:.4f}, the midpoint of the segment between the two "
+              f"endpoint climatologies")
+    P_MELT, P_FREEZE = mirrored(center)
+    if P_MELT.max() > 1.0 or P_FREEZE.min() < 0.0:
+        raise SystemExit(f"EXCURSION={EXCURSION} runs off the segment at centre {center:.4f} "
+                         f"(p from {P_FREEZE.min():.3f} to {P_MELT.max():.3f}); lower it")
+    F_MELT, F_FREEZE = forcing_grid(P_MELT), forcing_grid(P_FREEZE)
+    CENTERS[name] = [center, P_MELT, P_FREEZE, None, None]
+    print(f"  melt year   p {P_MELT.min():.3f} to {P_MELT.max():.3f}   "
+          f"tas {F_MELT['tas'].min():.2f} to {F_MELT['tas'].max():.2f} K")
+    print(f"  freeze year p {P_FREEZE.min():.3f} to {P_FREEZE.max():.3f}   "
+          f"tas {F_FREEZE['tas'].min():.2f} to {F_FREEZE['tas'].max():.2f} K")
+    print(f"  mirror check: max |p_melt + p_freeze - 2*centre| = "
+          f"{np.abs(P_MELT + P_FREEZE - 2 * center).max():.2e}")
+    # the spin-up: both years start from the centre forcing's own equilibrium, so the two
+    # amplitudes are excursions about the state the two forcings reflect about
+    start, start_hist, sp_traj = spinup(center, models, norms, gate, cross_fn)
+    start0, start0_hist, _ = spinup(center, models, norms, gate, cross_fn, zero_cross=True)
+    S_START = float(start.mean())
+    CENTERS[name][3], CENTERS[name][4] = S_START, np.array(sp_traj)
+    print(f"  SPIN-UP {SPINUP_BLOCKS} blocks under the centre forcing, from SIC {SIC_INIT:g}: "
+          f"ends at SIC {S_START:.4f}")
+    print(f"    spread across cells {float(start.std()):.2e} (the centre forcing is uniform, so "
+          f"this is zero to rounding)")
+    print(f"    drift over the last 10 blocks {np.ptp(sp_traj[-10:]):.2e}: "
+          f"{'converged' if np.ptp(sp_traj[-10:]) < 1e-3 else 'NOT CONVERGED, raise SPINUP_BLOCKS'}")
+    print(f"  the two years are measured from THIS state, not from {SIC_INIT:g}")
     for order in (("melt", "freeze"), ("freeze", "melt")):
-        rec = run(models, norms, gate, cross_fn, order)
+        rec = run(models, norms, gate, cross_fn, order, F_MELT, F_FREEZE, start, start_hist)
         results[(name, order)] = rec
-        control[(name, order)] = run(models, norms, gate, cross_fn, order, zero_cross=True)
+        control[(name, order)] = run(models, norms, gate, cross_fn, order, F_MELT, F_FREEZE,
+                                     start0, start0_hist, zero_cross=True)
         print(f"\n  ORDER {order[0]} -> {order[1]}")
         print(f"    {'block':>6s} {'phase':>7s} | {'mean SIC':>9s} {'min':>7s} {'max':>7s} "
               f"{'spread':>7s} | {'|grad_we|':>10s} {'|curv|':>8s} | {'low':>5s} {'mid':>5s} {'high':>5s}")
@@ -287,13 +411,25 @@ for name in SETS:
 # default run's fields while the default run's LOG stayed on disk beside them -- a figure drawn
 # from that npz and described from that log would have been two different integrations. Only the
 # default settings keep the bare name.
-_sfx = "" if (PHASE_BLOCKS == 73 and N == 5 and CONTRAST == 0.4 and GRID == 2) else \
-       f"_n{N}_pb{PHASE_BLOCKS}_c{CONTRAST:g}_g{GRID}"
+_sfx = "" if (PHASE_BLOCKS == 73 and N == 5 and CONTRAST == 0.4 and GRID == 2
+              and MIRROR_CENTER == "0.5" and EXCURSION == 0.3 and SPINUP_BLOCKS == 73) else \
+       f"_n{N}_pb{PHASE_BLOCKS}_c{CONTRAST:g}_g{GRID}_e{EXCURSION:g}_m{MIRROR_CENTER}"
 OUT = C.ROOT / "report_figures" / f"box_cycle_multicell{_sfx}.npz"
 # sic_init and the two endpoint climatologies travel with the fields, so a figure can draw the
 # t=0 state and name the forcing without hardcoding either
-np.savez(OUT, u=U, p_melt=P_MELT, p_freeze=P_FREEZE, n=N, grid=GRID, lat=LAT,
-         contrast=CONTRAST, phase_blocks=PHASE_BLOCKS, sic_init=SIC_INIT,
+# the bare p_melt/p_freeze are the FIRST set's, which is what the figure scripts read; every set's
+# own pair and centre travel beside them under its name
+_c0, _pm0, _pf0, _s0, _sp0 = CENTERS[SETS[0]]
+# sic_init is the SPUN-UP state, which is what both years start from and what the amplitudes are
+# measured against; sic_seed is the number the spin-up itself began at and is not a result
+np.savez(OUT, u=U, p_melt=_pm0, p_freeze=_pf0, center=_c0, excursion=EXCURSION,
+         spinup=_sp0, spinup_blocks=SPINUP_BLOCKS, sic_seed=SIC_INIT,
+         **{f"center|{k}": v[0] for k, v in CENTERS.items()},
+         **{f"p_melt|{k}": v[1] for k, v in CENTERS.items()},
+         **{f"p_freeze|{k}": v[2] for k, v in CENTERS.items()},
+         **{f"spinup|{k}": v[4] for k, v in CENTERS.items()},
+         n=N, grid=GRID, lat=LAT,
+         contrast=CONTRAST, phase_blocks=PHASE_BLOCKS, sic_init=_s0,
          forcing_fields=np.array(FIELDS),
          cold=np.array([COLD[k] for k in FIELDS]), warm=np.array([WARM[k] for k in FIELDS]),
          **{f"{nm}|{o[0]}-{o[1]}|{'off' if z else 'on'}":

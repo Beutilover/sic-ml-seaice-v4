@@ -34,15 +34,18 @@ Two further things the curve gives for free:
       bistability, which this project has had before, and if it exists at any p on this segment
       then "the equilibrium" is the wrong phrase for that p.
 
-WHAT IT FOUND, 2026-12-09, s64wtghw at two degrees (report_figures/box_response_curve.log):
-both deflationary explanations above are REAL and the amplitude symmetry does not survive them.
-The midpoint equilibrium is SIC 0.6028, not 0.5, so the cycle's measure is displacement from a
-start that is not the attractor; and the curve is strongly ASYMMETRIC about p = 0.5 -- at the
-displacement the cycle uses, the melt side moves 2.29x as far as the freeze side, rising to 3.31x
-and 5.82x as the percentile cut is widened. The ratio 1.00 the cycle reports is assembled by two
-steps of 0.01-0.09 in SIC that happen to cancel (see the DECOMPOSITION section at the end), so it
-is a property of the chosen start, contrast and spatial pattern and must not be reported as a
-symmetry of the model. One further finding: the 5% segment is BISTABLE at p = 0.15, gap 0.0337
+WHAT IT FOUND, 2026-12-09, s64wtghw at two degrees (report_figures/box_response_curve.log), and
+what was done about it. Both deflationary explanations above were REAL: the equilibrium under
+p = 1/2 is SIC 0.6028 and not 0.5, so the cycle as first built measured displacements from a state
+that was not the one its two forcings reflect about, and the curve is strongly asymmetric, so two
+such displacements could and did come out equal while the response was not. box_cycle_multicell.py
+was therefore rebuilt to SOLVE for its mirror centre -- the p whose own equilibrium is the
+concentration the box starts from, 0.6643 for this set -- and the asymmetry is now visible in the
+cycle itself. This file remains the independent measurement of the same thing: read about that
+centre, the curve falls 0.4019 on the warm side against a rise of 0.1006 on the cold one at the
+excursion of the cycle's strongest cells, a ratio of 4.00 against the box's 4.08.
+
+One further finding, unrelated to the above: the 5% segment is BISTABLE at p = 0.15, gap 0.0337
 between the two starts, in the high band's gate transition; the 15% and 30% segments are not.
 
 Usage: box_response_curve.py [set_name]        default s64wtghw
@@ -254,9 +257,59 @@ print("  comparable to dF + dM = +0.0004 and the ratio 1.00 box_cycle_asymmetry.
 # this is the arithmetic that says how big each one is. The control run -- the same experiment with
 # the three cross columns forced to zero -- is the intermediate state: cells at their own p, not
 # yet coupled. Its means are read from the npz the run saved, not retyped.
+# --- the same curve read about the centre the CYCLE is actually mirrored on ----------------------
+# The antisymmetry tables above are about p = 1/2, which is where the question started. The cycle
+# experiment is mirrored on the p whose own equilibrium is its start, and that is a different place
+# on this curve, so the asymmetry the cycle reports has to be read here and not there.
+NPZ0 = C.ROOT / "report_figures" / "box_cycle_multicell.npz"
 print("\n" + "=" * 108)
-print("DECOMPOSITION: the cycle experiment's amplitude symmetry is not on this curve, so what")
-print("closes the gap? Two steps, on the default 5% endpoints, contrast 0.4, start SIC 0.5.\n")
+print("ABOUT THE CYCLE'S OWN MIRROR CENTRE, AT ITS OWN EXCURSIONS")
+if not NPZ0.exists() or "center" not in np.load(NPZ0).files:
+    print("  SKIPPED: box_cycle_multicell.npz has no solved centre in it; run that file first.")
+else:
+    _Z = np.load(NPZ0)
+    _c = float(_Z["center"])
+    _eq = np.array([r[1] for r in CURVES[PCTS[0]]])
+    _E = lambda q: np.interp(q, PGRID, _eq)
+    print(f"  centre p* = {_c:.4f}, whose equilibrium on this curve is SIC {_E(_c):.4f} "
+          f"(the cycle starts at {float(_Z['sic_init']):g})")
+    print(f"  {'d':>6s} | {'eq(p*-d)':>9s} {'eq(p*)':>8s} {'eq(p*+d)':>9s} | {'melt side':>10s} "
+          f"{'freeze side':>12s} {'|melt/freeze|':>14s}")
+    # the cycle's cells do not share one excursion: d = delta (1 - c u), so it runs from
+    # delta(1-c) at u = 1 to delta at u = 0. Taken from the run's own npz, not retyped.
+    _dall = (float(_Z["excursion"]) * (1 - float(_Z["contrast"]) * _Z["u"])).ravel()
+    _ds = [float(_dall.min()), float(np.median(_dall)), float(_dall.max())]
+    for _d in _ds:
+        _m, _f = _E(_c + _d) - _E(_c), _E(_c - _d) - _E(_c)
+        print(f"  {_d:6.2f} | {_E(_c - _d):9.4f} {_E(_c):8.4f} {_E(_c + _d):9.4f} | {_m:+10.4f} "
+              f"{_f:+12.4f} {abs(_m) / max(abs(_f), 1e-9):14.2f}")
+    print(f"  {_ds[0]:.2f} and {_ds[-1]:.2f} are the weakest and strongest cells of the cycle's "
+          f"spatial pattern,\n  and {_ds[1]:.2f} is its median cell.")
+
+# Each cut has its own such centre -- the p whose equilibrium is SIC_INIT on ITS segment -- and the
+# asymmetry about it is the comparable quantity across cuts. Found by inverse interpolation on the
+# measured curve rather than by bisection, which is accurate to the sampling and is stated as such.
+S_INIT = float(np.load(NPZ0)["sic_init"]) if NPZ0.exists() else 0.5
+DGRID = np.round(np.arange(0.05, 0.3001, 0.025), 4)
+HALF, RATIO = {}, {}
+print("\n" + "=" * 108)
+print(f"THE SAME ASYMMETRY ABOUT EACH CUT'S OWN CENTRE (the p whose equilibrium is SIC {S_INIT:g})")
+for pct in PCTS:
+    eq = np.array([r[1] for r in CURVES[pct]])
+    E = lambda q: np.interp(q, PGRID, eq)
+    ph = float(np.interp(-S_INIT, -eq, PGRID))     # eq falls with p, so negate to keep it increasing
+    HALF[pct] = ph
+    RATIO[pct] = np.array([abs(E(ph + d) - E(ph)) / max(abs(E(ph - d) - E(ph)), 1e-9)
+                           for d in DGRID])
+    print(f"  {pct:g}% cut: centre p = {ph:.4f}, eq there {E(ph):.4f}")
+    print("    " + "  ".join(f"d={d:.3f}:{r:5.2f}" for d, r in zip(DGRID, RATIO[pct])))
+print("  every entry is above 1: the warm side of the centre moves further than the cold side, in")
+print("  every cut and at every excursion. The cycle's cells span d = 0.09 to 0.15.")
+
+print("\n" + "=" * 108)
+print("AGREEMENT: the box against this curve. The curve is measured one uniform forcing at a time,")
+print("the box forces every cell differently and lets them interact, so the two are independent")
+print("routes to the same two equilibria.\n")
 NPZ = C.ROOT / "report_figures" / "box_cycle_multicell.npz"
 eq5 = np.array([r[1] for r in CURVES[PCTS[0]]])
 E = lambda q: np.interp(q, PGRID, eq5)
@@ -292,17 +345,22 @@ else:
         a, b = em - s0, ef - s0
         print(f"  {lab:>40s} | {em:8.4f} {ef:9.4f} | {a:+8.4f} {b:+8.4f} {a + b:+8.4f} "
               f"{abs(b) / max(abs(a), 1e-9):8.2f} | {note}")
-    print(f"\n  the predicted and measured no-coupling means agree to "
-          f"{abs(E(p_m).mean() - off_m):.4f} (melt) and {abs(E(p_f).mean() - off_f):.4f} (freeze),")
-    print("  so the second stage IS the spatial average and needs no further mechanism. The two")
-    print("  steps each move the box mean by 0.01-0.09 in SIC, against the +0.0004 residual the")
-    print("  symmetry is quoted at: the spatial average carries the ratio past 1 and the neighbour")
-    print("  coupling brings it back. The symmetry is therefore a property of this experiment's")
-    print("  start, contrast and spatial pattern, NOT a symmetry the model has.")
+    print(f"\n  the curve read cell by cell and the box with its coupling switched OFF agree to "
+          f"{abs(E(p_m).mean() - off_m):.4f} (melt)")
+    print(f"  and {abs(E(p_f).mean() - off_f):.4f} (freeze), which is what it means for the box to "
+          f"be doing what the curve says.")
+    print(f"  Switching the coupling on moves the melt equilibrium by "
+          f"{abs(on_m - off_m):.4f} and the freeze one by {abs(on_f - off_f):.4f}.")
+    print("  The amplitude ratio is the same, near a quarter, at every stage: unlike the version of")
+    print("  this experiment that was centred on p = 1/2, nothing here has to cancel for it to come")
+    print("  out, and it is the asymmetry of the response rather than of the pairing.")
 # --- the arrays, so the figure is drawn from the run and not from a parsed log -------------------
 OUT = C.ROOT / "report_figures" / "box_response_curve.npz"
 _dec = {f"decomp_{k}": v for k, v in (DECOMP.items() if "DECOMP" in dir() else ())}
-np.savez(OUT, **_dec, p=PGRID, pcts=np.array(PCTS), blocks=BLOCKS, set=np.array(SET), grid=GRID, lat=LAT,
+np.savez(OUT, **_dec, p=PGRID, d_grid=DGRID if "DGRID" in dir() else np.zeros(0),
+         sic_init=S_INIT if "S_INIT" in dir() else 0.5,
+         **{f"half|{k:g}": v for k, v in (HALF.items() if "HALF" in dir() else ())},
+         **{f"ratio|{k:g}": v for k, v in (RATIO.items() if "RATIO" in dir() else ())}, pcts=np.array(PCTS), blocks=BLOCKS, set=np.array(SET), grid=GRID, lat=LAT,
          gate=np.array([gate.get(k) if gate.get(k) is not None else np.nan for k in
                         ("gate_low_center", "gate_width", "gate_high_center", "gate_width_high")]),
          **{f"{tag}|{pct:g}": np.array(v) for pct in PCTS for tag, v in (

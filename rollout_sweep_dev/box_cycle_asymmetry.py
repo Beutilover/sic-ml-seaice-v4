@@ -1,39 +1,34 @@
 """MELT/FREEZE ASYMMETRY measured inside box_cycle_multicell.py's own run.
 
-What makes this box able to say anything about asymmetry at all is a property of how its forcing
-was built, and the property is checked here rather than assumed. The melt year and the freeze year
-are p = 1 - CONTRAST*u and p = CONTRAST*u with the SAME u, so cell by cell
+What makes this box able to say anything about asymmetry is a property of how its forcing is built,
+and the property is checked here rather than assumed. The two years are
 
-    p_melt + p_freeze = 1,
+    p_melt = C + d,    p_freeze = C - d,    so    p_melt + p_freeze = 2C
 
-that is, the two forcings are exact reflections of each other about the midpoint state p = 1/2,
-in every one of the six fields at once, because every field is the same convex combination of the
-same two observed endpoints. The box is also started from a uniform SIC, the same state for both
-phases. So each cell is given an equal and opposite excursion of its forcing from one common
-starting state, and a difference between the size of its two responses is the model's own
-asymmetry rather than an asymmetry of the experiment.
+cell by cell, in every one of the six fields at once, because every field is the same convex
+combination of the same two observed endpoints. The two forcings are therefore exact reflections of
+each other about the single forcing C.
 
-THE CONVERSE DOES NOT HOLD, and this file reported it as though it did until 2026-12-09. The
-amplitudes here are displacements from SIC_INIT, and SIC_INIT is a number this experiment chose. It
-is NOT the state the two forcings are reflections about: that state is the equilibrium under the
-midpoint forcing p = 1/2, and box_response_curve.py measures it at SIC 0.6028, a tenth of the scale
-away from the 0.5 start. Measured from the attractor instead, the same model moves 2.29x as far on
-the melt side as on the freeze side at the displacement this experiment uses, and 3.31x or 5.82x if
-the percentile cut defining the endpoints is widened. So dF + dM = 0 here does not mean the model
-is symmetric; it means two offsets cancelled, and that file's DECOMPOSITION section shows the two
-steps -- the spatial average over a curved response, then the neighbour coupling -- that do the
-cancelling, each of them 0.01 to 0.09 in SIC against a residual quoted at 0.0004. Read dF + dM as a
-property of this experiment's start, contrast and spatial pattern. The model's amplitude asymmetry
-is on the response curve, not here.
+AND C IS NOT CHOSEN, IT IS SOLVED: box_cycle_multicell.py finds the p whose own uniform-forcing
+equilibrium equals the concentration the box starts from. That is what makes the two amplitudes
+comparable, and getting it wrong is how this file reported a symmetry that was not there. Until
+2026-12-09 the mirror was centred on p = 1/2 while the box started from SIC 0.5, and those are not
+the same state -- the equilibrium under p = 1/2 is SIC 0.6028 for the shipped two-degree arm. The
+two amplitudes came out equal to four decimal places, and that equality was two offsets cancelling
+rather than a symmetric response. With the centre solved, the asymmetry the closure actually has is
+visible in the experiment itself. box_response_curve.py is where the same asymmetry is measured
+directly, as the equilibrium response to a steady uniform forcing.
 
 Three quantities, and what each can and cannot say.
 
   AMPLITUDE   dF = SIC(freeze equilibrium) - SIC(start) and dM = SIC(melt equilibrium) - SIC(start).
-              Under a symmetric response dF = -dM, so dF + dM is the asymmetry in concentration
-              units and |dF| / |dM| is it as a ratio. Reported per cell and for the box.
-  RATE        the 1/e time of each approach, in days. The two branches reach their equilibria at
-              different speeds even where the amplitudes match, and the rate is the part a seasonal
-              cycle actually samples: a real melt season is about 100 days, not 365.
+              The start is now the state both forcings reflect about, so a symmetric response gives
+              dF = -dM, dF + dM is the asymmetry in concentration units and |dF| / |dM| is it as a
+              ratio. Reported per cell and for the box.
+  RATE        the 1/e time of each approach, in days. Where the two branches travel different
+              distances the times are not directly comparable, so the rate is also reported as a
+              speed; the rate is the part a seasonal cycle actually samples, since a real melt
+              season is about 100 days, not 365.
   REGIME      both of the above against the cell's own u, because the asymmetry is not a constant.
               The cells differ in how far their forcing moves, and u orders them.
 
@@ -61,6 +56,7 @@ N, PB = int(Z["n"]), int(Z["phase_blocks"])
 DAY = 5.0
 S0 = float(Z["sic_init"])
 U, P_MELT, P_FREEZE = Z["u"], Z["p_melt"], Z["p_freeze"]
+CENTER = float(Z["center"]) if "center" in Z.files else 0.5
 FIELDS = [str(f) for f in Z["forcing_fields"]]
 COLD, WARM = Z["cold"], Z["warm"]
 
@@ -70,16 +66,18 @@ print(f"SET={SET}   {N}x{N} box   {PB} blocks ({PB * DAY:.0f} days) per phase   
 # --- the property the whole measurement rests on -------------------------------------------------
 mirror = P_MELT + P_FREEZE
 print("FORCING MIRROR CHECK, the premise rather than a result:")
-print(f"  max |p_melt + p_freeze - 1| over the box = {np.abs(mirror - 1.0).max():.2e}")
-print("  so the two years are equal and opposite excursions about p = 0.5, cell by cell,")
-print("  in all six fields at once. The midpoint state each cell is reflected about is:")
-mid = 0.5 * (COLD + WARM)
+print(f"  the mirror centre is p = {CENTER:.4f}; the box was SPUN UP under that forcing, so the")
+print(f"  state both years start from is its equilibrium rather than a number chosen for them")
+print(f"  max |p_melt + p_freeze - 2C| over the box = {np.abs(mirror - 2 * CENTER).max():.2e}")
+print(f"  so the two years are equal and opposite excursions about p = {CENTER:.4f}, cell by cell,")
+print("  in all six fields at once. The centre state each cell is reflected about is:")
+mid = COLD + CENTER * (WARM - COLD)
 print("    " + "   ".join(f"{k}={mid[i]:.2f}" for i, k in enumerate(FIELDS)))
 # the per-cell excursion in physical units, for the two fields a reader will want to see
 span = WARM - COLD
 for nm in ("tas", "rsds"):
     i = FIELDS.index(nm)
-    exc = np.abs(P_MELT - 0.5) * span[i]
+    exc = np.abs(P_MELT - CENTER) * span[i]
     print(f"  excursion in {nm}: {exc.min():.2f} to {exc.max():.2f} "
           f"{'K' if nm.startswith('t') else 'W/m2'} either side of the midpoint")
 
@@ -101,10 +99,11 @@ for idx in order:
           f"  {u:7.3f} | {x:+10.4f} {y:+9.4f} | {x + y:+8.4f} {'inf':>10s}")
 print(f"  {'box':>7s} | {dF.mean():+10.4f} {dM.mean():+9.4f} | {dF.mean() + dM.mean():+8.4f} "
       f"{abs(dF.mean()) / abs(dM.mean()):10.2f}")
-print(f"  a symmetric response would give dF + dM = 0 and a ratio of 1.00 in every row -- but see")
-print(f"  the docstring: these are displacements from the chosen START, not from the state the two")
-print(f"  forcings reflect about, so a row at 1.00 is NOT evidence that the model is symmetric.")
-print(f"  box_response_curve.py measures that state and the response about it.")
+print(f"  the melt branch moves {abs(dM.mean()) / abs(dF.mean()):.2f}x as far as the freeze branch "
+      f"in the box mean, the reciprocal of the column above.")
+print(f"  a symmetric response would give dF + dM = 0 and a ratio of 1.00 in every row. The start")
+print(f"  IS the state the two forcings reflect about here, so these rows are a measure of the")
+print(f"  closure's own asymmetry; box_response_curve.py measures the same thing directly.")
 # two things the per-cell table shows that the box mean hides
 grow = dM > 0
 _tas = COLD[FIELDS.index("tas")] + P_MELT.min() * (WARM - COLD)[FIELDS.index("tas")]
@@ -144,6 +143,27 @@ for lab, key, pi in (("melt", f"{SET}|melt-freeze|on", 0), ("freeze", f"{SET}|fr
 print(f"  the freeze branch moves {abs(df_) / abs(dm):.2f}x as far and takes "
       f"{tf / tm:.2f}x as long, so the mean RATE ratio is "
       f"{(abs(df_) / tf) / (abs(dm) / tm):.2f}")
+print(f"  where the two distances differ the 1/e TIMES are not comparable on their own, because a")
+print(f"  shorter journey finishes sooner at the same speed; the speed ratio above is the one to")
+print(f"  read, and it is a mean speed over an approach that is not linear.")
+
+# --- onset ---------------------------------------------------------------------------------------
+# The equilibrium and the 1/e time are both properties of the whole approach. The FIRST block is the
+# closure's instantaneous response to the two forcings from the identical state, with no feedback
+# through the state yet, and it separates an asymmetry the map has at a point from one that builds
+# up along the trajectory.
+print("\nONSET: the first 5-day block, from the identical state, before any state feedback")
+print(f"  {'branch':>8s} | {'after block 1':>14s} {'tendency':>10s}")
+onset = {}
+for lab, key in (("melt", f"{SET}|melt-freeze|on"), ("freeze", f"{SET}|freeze-melt|on")):
+    v = float(Z[key][0].mean())
+    onset[lab] = v - S0
+    print(f"  {lab:>8s} | {v:14.4f} {v - S0:+10.4f}")
+print(f"  |freeze| / |melt| at the first block = "
+      f"{abs(onset['freeze']) / abs(onset['melt']):.2f}, against "
+      f"{abs(dF.mean()) / abs(dM.mean()):.2f} at equilibrium.")
+print("  Where these two differ, the asymmetry is not in the map's response to the forcing but in")
+print("  what the state feedback does with it over the following year.")
 
 # --- regime --------------------------------------------------------------------------------------
 print("\nREGIME: the asymmetry is not one number, it orders by how far the cell's forcing moves")

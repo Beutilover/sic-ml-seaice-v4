@@ -14,8 +14,12 @@ this project's box files use: F_open, the energy open water at the freezing poin
 when it is freezing. The quantity that matters is not F_open itself but its displacement from the
 MIDPOINT state, because that is what "equal and opposite" has to mean here:
 
-    dF_freeze = F_open(freeze-year forcing) - F_open(midpoint)        expected > 0
-    dF_melt   = F_open(melt-year forcing)   - F_open(midpoint)        expected < 0
+    dF_freeze = F_open(freeze-year forcing) - F_open(centre)        expected > 0
+    dF_melt   = F_open(melt-year forcing)   - F_open(centre)        expected < 0
+
+The centre is the forcing the two years are reflections about, read from the run's own npz; it is
+solved so that its equilibrium is the concentration the box starts from, and for the shipped
+two-degree arm it is nowhere near p = 1/2.
 
 and the question is whether |dF_freeze| and |dF_melt| agree, cell by cell and in the box mean.
 
@@ -60,12 +64,13 @@ COLD, WARM = Z["cold"], Z["warm"]
 at = lambda p, k: COLD[FIELDS.index(k)] + p * (WARM - COLD)[FIELDS.index(k)]
 F_of = lambda p: f_open(at(p, "tas"), at(p, "tdps"), at(p, "rld"), at(p, "rsds"), at(p, "wind"))
 
-P_MID = np.full_like(P_MELT, 0.5)
+CENTER = float(Z["center"]) if "center" in Z.files else 0.5
+P_MID = np.full_like(P_MELT, CENTER)
 Fm, Ff, Fmid = F_of(P_MELT), F_of(P_FREEZE), F_of(P_MID)
 dm, df = Fm - Fmid, Ff - Fmid
 
 print(f"{N}x{N} box, open-water energy balance F_open (W/m2, positive = freezing)\n")
-print(f"  midpoint state p = 0.5 is the same in every cell by construction: "
+print(f"  centre state p = {CENTER:.4f} is the same in every cell by construction: "
       f"F_open = {Fmid.flat[0]:+.2f} W/m2")
 print(f"  melt year   F_open from {Fm.min():+8.2f} to {Fm.max():+8.2f}")
 print(f"  freeze year F_open from {Ff.min():+8.2f} to {Ff.max():+8.2f}\n")
@@ -85,12 +90,11 @@ r = abs(df.mean()) / abs(dm.mean())
 print(f"  the freeze year's energy excursion is {r:.2f}x the melt year's in the box mean, and")
 print(f"  {abs(df + dm).max():.2f} W/m2 is the largest cell-wise residual against "
       f"{0.5 * (abs(df) + abs(dm)).max():.2f} W/m2 of excursion.")
-print("  The experiment is symmetric in the mixing weight and NOT in the surface energy, so any")
-print("  reading of either the rate or the amplitude result has to carry this factor. An earlier")
-print("  version of this line claimed it did not touch the amplitude result, on the grounds that")
-print("  an amplitude compares two equilibria rather than two forcings. That was wrong: each of")
-print("  those equilibria is a response TO one of these forcings, so a 5% difference between the")
-print("  two forcings bears on the amplitudes at least as directly as on the rates. It is small")
-print("  next to the asymmetry box_response_curve.py measures in the response itself, and far")
-print("  larger than the 0.0004 residual the cycle experiment's amplitudes cancel to.")
+print("  The experiment is symmetric in the mixing weight and only approximately so in the surface")
+print("  energy, and BOTH the amplitude and the rate results have to carry that factor. An earlier")
+print("  version of this line exempted the amplitude, on the grounds that an amplitude compares two")
+print("  equilibria rather than two forcings; each of those equilibria is a response TO one of these")
+print("  forcings, so it does not. What the factor cannot do is account for the response asymmetry:")
+print(f"  the forcing differs between the two years by {100 * (r - 1):+.0f}% in energy and the")
+print("  responses differ by a factor of about four, so the asymmetry is the closure's.")
 print("\nBOX_CYCLE_ENERGY_SYMMETRY_DONE")
