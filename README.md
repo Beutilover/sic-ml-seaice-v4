@@ -198,6 +198,20 @@ judged on:
 - `test_set_eval.py` — the held-out test years, north and south
 - `box_forced_cycle.py`, `box_emulation*.py` — a single-column forced seasonal cycle, which
   isolates the parameterisation from circulation feedbacks
+- `box_cycle_multicell.py` — the same idea with the neighbour columns switched on. Those
+  single-column files are zero-dimensional by construction: a uniform cell under uniform
+  forcing stays uniform, so the gradient and curvature columns sit at exactly zero for the
+  whole integration. Here a small biperiodic box is driven by a forcing that varies in space
+  and is held fixed in time, which no uniform state can be a fixed point of, so the columns
+  stay live. A year of melt forcing and a year of freeze forcing are run in both orders, and
+  every configuration is repeated with the three columns zeroed as the control
+- `box_cycle_asymmetry.py` — the melt/freeze asymmetry of the box above. The two years are
+  built as equal and opposite excursions of the forcing about one midpoint state, so the
+  difference between the two responses is the model's own
+- `box_cycle_energy_symmetry.py` — whether that construction, which is exact in the mixing
+  weight, is also symmetric in the surface energy budget. It is not quite, and the factor is
+  reported rather than assumed away
+- `plot_box_cycle_paper.py`, `plot_box_cycle_multicell.py` — the figures for the two
 - `rollout_lib.py`, `_eval_rows*.py` — the shared loading and scoring code
 
 These scripts resolve the repository root from their own location (override with
