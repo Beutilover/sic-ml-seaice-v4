@@ -34,10 +34,10 @@ P_MELT, P_FREEZE = Z["p_melt"], Z["p_freeze"]
 # the forcing the two years are reflections about, solved so that its own equilibrium is the state
 # the box starts from. It is the whole point of the design and so it is drawn, not just described.
 CENTER = float(Z["center"]) if "center" in Z.files else 0.5
-# the spin-up under the centre forcing: it is what makes SIC_INIT the state the two years are
-# excursions about, so it is drawn rather than asserted in a caption
-SPIN = Z["spinup"] if "spinup" in Z.files else None
-SEED = float(Z["sic_seed"]) if "sic_seed" in Z.files else SIC_INIT
+# the spin-up under the centre forcing is what makes SIC_INIT the state the two years are
+# excursions about. It is NOT drawn: it is a year of flat line that costs a third of the panel's
+# width and says one sentence, which the caption says instead. The panel keeps only its result,
+# the open circle at day 0 that both years leave from.
 FIELDS = [str(f) for f in Z["forcing_fields"]]
 COLD, WARM = Z["cold"], Z["warm"]
 UNIT = {"tas": "K", "tos": "K", "tdps": "K", "rsds": "W m$^{-2}$", "rld": "W m$^{-2}$",
@@ -81,17 +81,11 @@ fig = plt.figure(figsize=(11.2, 3.5), dpi=200)
 # tick labels, (c) carries neither on its left side.
 gs = GridSpec(1, 5, figure=fig, width_ratios=[1, 0.185, 1, 0.085, 0.32], wspace=0.0,
               left=0.052, right=0.985, top=0.885, bottom=0.165)
-X0 = -len(SPIN) * 5.0 if SPIN is not None else 0.0
-XT = ([X0, 0, 365, 730] if SPIN is not None else [0, 182, 365, 547, 730])
+XT = [0, 182, 365, 547, 730]
 
 # ---- (a) the trajectory ----------------------------------------------------------------------
 axA = fig.add_subplot(gs[0, 0])
 axA.axvspan(0, PB * DAY, color="0.94", lw=0)
-if SPIN is not None:
-    axA.axvspan(X0, 0, color="0.88", lw=0)
-    axA.plot(np.concatenate([[X0], X0 + (np.arange(len(SPIN)) + 1) * DAY]),
-             np.concatenate([[SEED], SPIN]), color="0.35", lw=1.4)
-    axA.text(X0 * 0.5, 0.045, "spin-up", ha="center", fontsize=7.6, color="0.45")
 for o in ORDERS:
     f = field(o)
     m = f.reshape(len(f), -1).mean(1)
@@ -102,17 +96,13 @@ for o in ORDERS:
 # clip_on=False, or the marker sits on the spine at x = 0 and only half of it is drawn
 axA.plot([0], [SIC_INIT], marker="o", ms=4.2, mfc="white", mec="0.25", mew=0.9, zorder=5,
          clip_on=False)
-axA.annotate(f"both years start here, at SIC {SIC_INIT:.3f}:\nuniform, and the equilibrium of the\nforcing they are excursions about",
-             xy=(0, SIC_INIT), xytext=(X0 + 14, 0.795), ha="left", va="center",
-             fontsize=7.6, color="0.3",
-             arrowprops=dict(arrowstyle="-", color="0.45", lw=0.7, shrinkA=0, shrinkB=3))
-axA.set_xlim(X0, 2 * PB * DAY); axA.set_ylim(0, 1)
+axA.set_xlim(0, 2 * PB * DAY); axA.set_ylim(0, 1)
 axA.set_xticks(XT)
-axA.set_xlabel("day      (0 = the two years begin)" if SPIN is not None else "day")
+axA.set_xlabel("day")
 axA.set_ylabel("box-mean concentration")
 axA.set_title("(a)  trajectory", loc="left", fontsize=9.5)
-axA.text(PB * DAY * 0.5, 0.045, "first year", ha="center", fontsize=7.6, color="0.45")
-axA.text(PB * DAY * 1.5, 0.045, "second year", ha="center", fontsize=7.6, color="0.45")
+axA.text(PB * DAY * 0.5, 0.042, "first year", ha="center", fontsize=8.0, color="0.25")
+axA.text(PB * DAY * 1.5, 0.042, "second year", ha="center", fontsize=8.0, color="0.25")
 # direct labels, not a legend box: with two curves a box has to sit somewhere, and in this panel
 # every place it fits is on top of one of them
 for o, dy, va in ((("melt", "freeze"), +0.035, "bottom"), (("freeze", "melt"), -0.035, "top")):
@@ -157,7 +147,6 @@ axB.text(196, CENTER + 0.014,
          ha="left", va="bottom", fontsize=6.8, color="0.3", zorder=4, linespacing=1.35)
 axB.set_ylim(0.13, 0.93)
 axB.set_yticks([0.2, 0.4, 0.6, 0.8])
-# (b) covers only the two forced years, so it keeps its own ticks: (a)'s list starts in the spin-up
 axB.set_xticks([0, 182, 365, 547, 730]); axB.set_xlabel("day")
 axB.set_ylabel("mixing weight  $p$")
 axB.set_title("(b)  forcing, melt year first", loc="left", fontsize=9.5)
@@ -213,7 +202,7 @@ cb.set_label("SIC", fontsize=8)
 
 # last, because the inset axes and the leader annotations added above can re-expand the view
 axB.set_xlim(0, 2 * PB * DAY); axB.set_ylim(0.13, 0.93)
-axA.set_xlim(X0, 2 * PB * DAY); axA.set_ylim(0, 1)
+axA.set_xlim(0, 2 * PB * DAY); axA.set_ylim(0, 1)
 
 for ext, out_dir in (("png", C.ROOT / "report_figures"), ("pdf", C.ROOT / "paper" / "figures")):
     out = out_dir / f"box_cycle_multicell_paper.{ext}"
